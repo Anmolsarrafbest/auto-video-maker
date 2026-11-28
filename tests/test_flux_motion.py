@@ -101,6 +101,32 @@ class FluxMotionTests(unittest.TestCase):
         post.assert_not_called()
         self.assertEqual(visuals.read_manifest(self.topic["id"])["beats"][0]["asset"], stock)
 
+    def test_mixes_all_four_media_types_even_with_a_video_for_every_beat(self):
+        beats = [dict(self.beat, beat_id=i, search_query=f"coil detail {i}") for i in range(4)]
+        self.topic["discovery"] = {"beats": beats}
+        broll = {"file": "coil-local.mp4", "kind": "video", "source": "broll:coil-local"}
+
+        def matches(query, providers, *, media_type, **kwargs):
+            suffix = "mp4" if media_type == "video" else "jpg"
+            return [{"source": f"https://example.org/{query}/{media_type}", "kind": media_type,
+                     "file": f"{query}.{suffix}"}]
+
+        with (
+            patch.object(visuals, "secret", return_value=""),
+            patch.object(visuals, "ranked_matches", side_effect=matches),
+            patch.object(visuals, "cache", side_effect=lambda _, record: record),
+            patch.object(visuals, "load_broll_candidates", return_value=[broll]),
+            patch.object(visuals.rate_limiter, "request_with_backoff",
+                         return_value=(flux_response("red"), "cloudflare_flux")) as post,
+        ):
+            visuals.cache_storyboard(self.topic)
+        assets = [beat["asset"] for beat in visuals.read_manifest(self.topic["id"])["beats"]]
+        self.assertEqual(
+            {(asset["kind"], asset.get("provider")) for asset in assets},
+            {("video", None), ("image", None), ("video", "broll"), ("image", "cloudflare_flux")},
+        )
+        post.assert_called_once()
+
     def test_stat_validation_caps_popups(self):
         narration = ["Look closely now.", "See the field moving. Watch the circuit."]
         beats = [

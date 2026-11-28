@@ -820,7 +820,7 @@ def load_broll_candidates(query="", subject_keywords=()):
 
 
 def cache_storyboard(topic, *, requests_sent=None):
-    """Build a multi-asset pool (videos + distinct photos + B-roll) with strict reuse caps."""
+    """Reserve a relevant mix across the Short, then fill the remaining beats."""
     topic_id = topic["id"]
     discovery = topic["discovery"]
     specs = discovery.get("beats")
@@ -836,12 +836,15 @@ def cache_storyboard(topic, *, requests_sent=None):
         for index, query in enumerate(fields["shot_queries"])
     ]
     supplied = discovery.get("media")
+    mix_media = len(requests_by_beat) >= 3
     event_year = discovery.get("event_year", "")
     event = bool(discovery.get("real_event") or supplied or "histor" in topic["category"].casefold())
     old = read_manifest(topic_id)
     if event and (old.get("event_year") != event_year or not old.get("real_event")):
         old = {}
     shots = {key: record for key, record in beat_cache_records(old, specs).items() if local_asset(record)}
+    if mix_media and not old.get("mixed_media"):
+        shots = {key: record for key, record in shots.items() if record.get("supplied")}
     opening_id = next((beat["beat_id"] for beat in requests_by_beat
                        if beat["visual_type"] == "archival"), requests_by_beat[0]["beat_id"])
     if supplied and not shots.get(opening_id, {}).get("supplied"):
@@ -887,9 +890,9 @@ def cache_storyboard(topic, *, requests_sent=None):
     candidate_pools = {}
     for beat in requests_by_beat:
         index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
-        if shots.get(index, {}).get("kind") == "video" or not query or visual_type in {"callout_card", "3d_render"}:
+        if shots.get(index, {}).get("kind") == "video" or not query or visual_type == "3d_render":
             continue
-        if visual_type == "diagram" and beat.get("diagram") and has_manim:
+        if not mix_media and (visual_type == "callout_card" or visual_type == "diagram" and beat.get("diagram") and has_manim):
             continue
         matches = search(query, "video")
         fallback = beat.get("fallback_video_query")
@@ -949,60 +952,115 @@ def cache_storyboard(topic, *, requests_sent=None):
             return True
         return False
 
-    # Pass 1: assign unique unused videos (plus fallback broad video queries) first.
-    for beat_pos, beat in enumerate(requests_by_beat):
-        index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
-        if index in shots or not query or visual_type == "callout_card":
-            continue
-        if visual_type == "diagram" and beat.get("diagram") and has_manim:
-            continue
+    def free_slots(preferred=()):
+        available = [(pos, beat) for pos, beat in enumerate(requests_by_beat)
+                     if beat["beat_id"] not in shots and beat["search_query"]]
+        return sorted(available, key=lambda entry: entry[1]["visual_type"] not in preferred)
+
+    def selected_videos(index):
+        pool = candidate_pools.get(index, [])
         choice = selections.get(index, -1)
-        if index in candidate_pools and choice >= 0:
-            pool = candidate_pools[index]
-            ordered = [pool[choice]] + [item for i, item in enumerate(pool) if i != choice]
-            store_match(index, ordered, beat_pos)
-            fallback = beat.get("fallback_video_query")
-            if shots.get(index, {}).get("kind") != "video" and fallback and normalize_query(fallback) != normalize_query(query):
-                store_match(index, search(fallback, "video", broad=True), beat_pos)
+        return [pool[choice], *[item for offset, item in enumerate(pool) if offset != choice]] if choice >= 0 else []
 
-    # Keep verified event photos ahead of any reconstruction of an archival beat.
-    if event_year:
-        for beat_pos, beat in enumerate(requests_by_beat):
-            index, query = beat["beat_id"], beat["search_query"]
-            if index not in shots and query and beat["visual_type"] == "archival":
-                archive_query = query if event_year in keywords(query) else f"{query} {event_year}"
-                store_match(index, lookup(archive_query, archives, event_year, "image"), beat_pos)
+    def store_broll(beat_pos, beat):
+        index, query = beat["beat_id"], beat["search_query"]
+        for asset in load_broll_candidates(query, subject_keywords):
+            if (asset["kind"] == "video" and can_use_asset(asset["source"], "video", beat_pos)
+                    and asset["file"] not in used_files):
+                source = asset["source"]
+                shots[index] = dict(asset, provider="broll", **({"context_label": "ILLUSTRATIVE STOCK"} if event else {}))
+                used_sources.add(source)
+                used_files.add(asset["file"])
+                video_counts[source] = 1
+                last_video_pos[source] = beat_pos
+                return True
+        return False
 
-    # Give explicit 3D beats first use of the image request budget.
     flux_attempts = 0
-    for beat in sorted(requests_by_beat, key=lambda item: item["visual_type"] != "3d_render"):
-        index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
-        previous = shots.get(index)
-        if (not query or visual_type == "callout_card"
-                or visual_type == "diagram" and beat.get("diagram") and has_manim
-                or previous and (previous.get("supplied") or previous.get("kind") == "video"
-                                 or previous.get("provider") == "cloudflare_flux" or event and visual_type == "archival")):
-            continue
+
+    def store_flux(beat):
+        nonlocal flux_attempts
+        index = beat["beat_id"]
         try:
             asset = cache_flux(topic, beat, allow_request=flux_attempts < FLUX_PER_VIDEO)
         except (requests.RequestException, OSError, ValueError, TypeError, Timeout) as error:
             flux_attempts += 1
             print(f"FLUX unavailable ({type(error).__name__}); continuing with other visuals.", file=sys.stderr)
+            return False
+        if not asset:
+            return False
+        flux_attempts += 1
+        if asset["file"] in used_files:
+            return False
+        shots[index] = asset
+        used_files.add(asset["file"])
+        return True
+
+    # Protect actual event material when the mix also contains illustrative media.
+    if event_year:
+        for pos, beat in free_slots(("archival",)):
+            index, query = beat["beat_id"], beat["search_query"]
+            if beat["visual_type"] != "archival":
+                continue
+            actual = [match for match in selected_videos(index) if not match.get("illustrative")]
+            if not store_match(index, actual, pos):
+                archive_query = query if event_year in keywords(query) else f"{query} {event_year}"
+                store_match(index, lookup(archive_query, archives, event_year, "image"), pos)
+
+    # Reserve space for a mix even when every beat has a usable stock clip.
+    if mix_media:
+        if not any(asset["kind"] == "video" and asset.get("provider") != "broll" for asset in shots.values()):
+            for pos, beat in free_slots(("archival", "stock_video")):
+                if store_match(beat["beat_id"], selected_videos(beat["beat_id"]), pos):
+                    break
+        if not any(asset["kind"] == "image" and not asset.get("synthetic") for asset in shots.values()):
+            for pos, beat in free_slots(("archival", "callout_card", "diagram")):
+                if beat["visual_type"] == "3d_render":
+                    continue
+                if store_match(beat["beat_id"], search(beat["search_query"], "image"), pos):
+                    break
+        if not any(asset.get("provider") == "broll" for asset in shots.values()):
+            for pos, beat in free_slots(("stock_video", "callout_card")):
+                if beat["visual_type"] != "3d_render" and store_broll(pos, beat):
+                    break
+        if not any(asset.get("provider") == "cloudflare_flux" for asset in shots.values()):
+            for _, beat in free_slots(("3d_render", "diagram", "callout_card")):
+                if event and beat["visual_type"] == "archival":
+                    continue
+                if store_flux(beat):
+                    break
+
+    # Fill remaining slots with unique footage whenever available.
+    for beat_pos, beat in enumerate(requests_by_beat):
+        index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
+        if index in shots or not query or not mix_media and visual_type == "callout_card":
             continue
-        if asset:
-            flux_attempts += 1
-            if asset["file"] not in used_files:
-                shots[index] = asset
-                used_files.add(asset["file"])
+        if not mix_media and visual_type == "diagram" and beat.get("diagram") and has_manim:
+            continue
+        choice = selections.get(index, -1)
+        if index in candidate_pools and choice >= 0:
+            store_match(index, selected_videos(index), beat_pos)
+            fallback = beat.get("fallback_video_query")
+            if shots.get(index, {}).get("kind") != "video" and fallback and normalize_query(fallback) != normalize_query(query):
+                store_match(index, search(fallback, "video", broad=True), beat_pos)
+
+    # Give explicit 3D beats first use of the image request budget.
+    for beat in sorted(requests_by_beat, key=lambda item: item["visual_type"] != "3d_render"):
+        index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
+        if (index in shots or not query or event and visual_type == "archival"
+                or not mix_media and (visual_type == "callout_card"
+                                      or visual_type == "diagram" and beat.get("diagram") and has_manim)):
+            continue
+        store_flux(beat)
 
     # Fill remaining beats with distinct subject-relevant photos (max 1 use per image).
     extra_topic_photos = None
     subject_photo_query = " ".join(subject_keywords[:2] or keywords(topic["title"])[:2])
     for beat_pos, beat in enumerate(requests_by_beat):
         index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
-        if index in shots or not query or visual_type == "callout_card":
+        if index in shots or not query or not mix_media and visual_type == "callout_card":
             continue
-        if visual_type == "diagram" and beat.get("diagram") and has_manim:
+        if not mix_media and visual_type == "diagram" and beat.get("diagram") and has_manim:
             continue
         if visual_type == "3d_render":
             store_match(index, search(query, "video"), beat_pos)
@@ -1020,16 +1078,11 @@ def cache_storyboard(topic, *, requests_sent=None):
     # Pass 3: broll_manifest.json or non-consecutive 2nd video reuse (max 2 total, >=2 beats apart) or AI fallback.
     for beat_pos, beat in enumerate(requests_by_beat):
         index, query, visual_type = (beat[key] for key in ("beat_id", "search_query", "visual_type"))
-        if index in shots or not query or visual_type == "callout_card":
+        if index in shots or not query or not mix_media and visual_type == "callout_card":
             continue
-        if visual_type == "diagram" and beat.get("diagram") and has_manim:
+        if not mix_media and visual_type == "diagram" and beat.get("diagram") and has_manim:
             continue
-        for broll in load_broll_candidates(query, subject_keywords):
-            if can_use_asset(broll["source"], broll["kind"], beat_pos) and broll["file"] not in used_files:
-                shots[index] = broll
-                used_sources.add(broll["source"])
-                used_files.add(broll["file"])
-                break
+        store_broll(beat_pos, beat)
         if index not in shots and index in candidate_pools and selections.get(index, -1) >= 0:
             store_match(index, candidate_pools[index], beat_pos, allow_second_video=True)
         if index not in shots and secret("POLLINATIONS_ZERO_COST_MODEL").strip():
@@ -1054,6 +1107,7 @@ def cache_storyboard(topic, *, requests_sent=None):
     media = ({"beats": [{**beat, "asset": shots.get(beat["beat_id"])} for beat in specs]} if specs
              else {"shots": [shots.get(index) for index in range(len(requests_by_beat))]})
     temporary.write_text(json.dumps({**media, "icon": icon, "real_event": event, "event_year": event_year,
+                                     "mixed_media": mix_media,
                                      **fields}, indent=2), encoding="utf-8")
     temporary.replace(manifest)
 

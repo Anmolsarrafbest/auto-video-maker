@@ -87,10 +87,12 @@ Selected assets are cached with their credits for offline rendering.
 With `--auto`, the tool filters for relevance, prioritizes video, and prefers
 9:16 footage among suitable clips. Pass `--provider` to restrict the search.
 
-Gemini discovery and Spark can select media for each timed visual beat. A
-beat's optional `fallback_video_query` gives a broader video search. The
-renderer can use another window from a relevant cached clip before it falls
-back to a still or card. They put the results and credits in
+Gemini discovery and Spark build a visual mix across timed beats. For plans
+with at least three beats, the resolver makes room for relevant footage,
+photos, FLUX illustrations, and local B-roll when available. Each beat still
+gets one main visual. A beat's optional `fallback_video_query` gives a broader
+video search. Diagrams and animated cards cover beats without suitable media.
+They put the results and credits in
 `assets-cache/visuals/<topic_id>.json`. A matching Iconify SVG can appear on
 fallback cards. Pass `--no-auto-visuals` to use cached assets only. Standard
 topic generation stays offline with `--offline`. To render an existing Spark
@@ -110,6 +112,20 @@ enforces the shared 10,000-neuron free allocation across runners.
 Missing credentials and request failures fall back to the other media
 sources. Rendered illustrations are credited and disclosed in the
 upload metadata.
+
+To preview Remotion graphics locally, install Node and run
+`npm ci --prefix remotion` once. Then generate a local draft with
+`python shorts.py generate --topic venus-spin --seconds 12 --offline --enable-remotion`.
+For a discovery draft use `python shorts.py generate --discover --count 1 --enable-remotion`.
+The editor can request up to two transparent graphics, using a rolling stat,
+a two-bar comparison, or an opening title. Remotion stays off unless the CLI
+flag is present or `ENABLE_REMOTION=true` is set in `.env`. GitHub discovery
+uses a repository **Actions variable** named `ENABLE_REMOTION` and installs
+Node dependencies only when enabled. The final video and audio still run
+through the CPU renderer.
+
+See [local overlay assets](assets/overlays/README.md) for pre-made alpha clips
+and optional screen-blended effects.
 
 Video durations are targets. Synthesized narration defaults to natural speed.
 Set `NARRATION_SPEED` in `.env` or as a GitHub Actions variable to tune it.

@@ -11,3 +11,5 @@ output/
 voices/
 assets-cache/
 voiceovers/
+node_modules/
+remotion/.cache/

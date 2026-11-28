@@ -519,6 +519,25 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(active, "gemini-3.1-flash-lite")
         self.assertIn("gemini-3.1-flash-lite", post.call_args_list[1].args[0])
 
+    def test_hydrogen_503_switches_immediately_to_flash_lite(self):
+        import rate_limiter
+
+        busy = Mock(status_code=503, headers={"Retry-After": "60"})
+        ok = Mock(status_code=200)
+        with (
+            patch.object(rate_limiter, "reserve_slot", side_effect=["gemini-4-hydrogen", "gemini-3.1-flash-lite"]),
+            patch.object(rate_limiter.time, "sleep") as sleep,
+            patch.object(rate_limiter.requests, "post", side_effect=[busy, ok]) as post,
+        ):
+            result, active = rate_limiter.call_gemini(
+                "key", {}, model="gemini-4-hydrogen", fallback_model="gemini-3.1-flash-lite", timeout=50,
+            )
+        self.assertIs(result, ok)
+        self.assertEqual(active, "gemini-3.1-flash-lite")
+        self.assertIn("gemini-3.1-flash-lite", post.call_args_list[1].args[0])
+        self.assertEqual(post.call_args_list[1].kwargs["timeout"], (8, 35))
+        sleep.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

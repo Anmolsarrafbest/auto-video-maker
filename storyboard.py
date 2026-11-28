@@ -10,6 +10,39 @@ MAX_DURATION_SEC = 85
 DURATIONS = (10, 12, 15, 18, 20, 25)
 DISCOVERY_DURATIONS = range(MIN_DURATION_SEC, MAX_DURATION_SEC + 1)
 VISUAL_TYPES = ("archival", "stock_video", "diagram", "callout_card", "3d_render")
+MOTION_TEMPLATES = ("StatCard", "ComparisonChart", "HookTitle")
+
+
+def validate_motion_graphic(spec):
+    if not isinstance(spec, dict) or spec.get("template") not in MOTION_TEMPLATES:
+        raise ValueError("Unsupported motion graphic template.")
+    template = spec["template"]
+    props = spec.get("props")
+    if not isinstance(props, dict):
+        raise ValueError("Motion graphic props must be an object.")
+    duration = spec.get("duration_sec", 2.5 if template == "HookTitle" else 3.5)
+    if type(duration) not in (int, float) or not 1 <= duration <= 5.5:
+        raise ValueError("Motion graphic duration must be between 1 and 5.5 seconds.")
+    required = {
+        "StatCard": {"value": 24, "label": 32},
+        "ComparisonChart": {"leftLabel": 24, "rightLabel": 24},
+        "HookTitle": {"title": 64},
+    }[template]
+    if template != "HookTitle" and "unit" in props:
+        required["unit"] = 10
+    clean = {}
+    for key, limit in required.items():
+        value = props.get(key)
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit or not value.isprintable():
+            raise ValueError(f"Invalid motion graphic {key}.")
+        clean[key] = value.strip()
+    if template == "ComparisonChart":
+        for key in ("leftValue", "rightValue"):
+            number = props.get(key)
+            if type(number) not in (int, float) or not 0 <= number <= 1e12:
+                raise ValueError("Comparison values must be finite, nonnegative numbers.")
+            clean[key] = number
+    return {"template": template, "props": clean, "duration_sec": 2.5 if template == "HookTitle" else duration}
 DIAGRAM_TEMPLATES = ("timeline", "comparison", "process")
 MAX_VISUAL_SECONDS = 4.5
 MAX_BEAT_SECONDS = 5.5
@@ -113,6 +146,7 @@ def validate_visual_beats(beats, narration, seconds=None):
     cursor = 0
     cleaned = []
     stat_count = 0
+    motion_count = 0
     for beat in beats:
         if not isinstance(beat, dict):
             raise ValueError("Each visual beat must be an object.")
@@ -148,6 +182,18 @@ def validate_visual_beats(beats, narration, seconds=None):
             if stat_count < 2:
                 record["stat_callout"] = {key: callout[key].strip() for key in ("value", "label")}
                 stat_count += 1
+        if "motion_graphic" in beat:
+            graphic = validate_motion_graphic(beat["motion_graphic"])
+            if graphic["template"] == "HookTitle" and cleaned:
+                raise ValueError("HookTitle belongs on the opening beat.")
+            if motion_count < 2:
+                record["motion_graphic"] = graphic
+                motion_count += 1
+        if "overlay_asset" in beat:
+            filename = beat["overlay_asset"]
+            if not isinstance(filename, str) or not re.fullmatch(r"[\w .-]{1,100}\.(?:webm|mov)", filename, re.I):
+                raise ValueError("Overlay asset must be a local WebM or MOV filename.")
+            record["overlay_asset"] = filename
         fallback = beat.get("fallback_video_query", "")
         if fallback != "":
             if (not isinstance(fallback, str) or len(fallback) > 48
@@ -168,6 +214,8 @@ def visual_beat_text(beats):
         yield beat.get("fallback_video_query", "")
         yield beat.get("callout_stat", "")
         yield from beat.get("stat_callout", {}).values()
+        yield from (value for value in beat.get("motion_graphic", {}).get("props", {}).values()
+                    if isinstance(value, str))
         if diagram := beat.get("diagram"):
             yield diagram["title"]
             yield diagram["unit"]

@@ -26,13 +26,15 @@ from google.auth.exceptions import RefreshError
 import archives
 import footage
 import rate_limiter
+import remotion_overlays
 import visuals
 from production import (ATTRIBUTION, DISCOVERY_TREATMENTS, VOICE_CREDITS, VOICE_SNAPSHOT,
                         discovery_treatment, treatment, voice_credit)
 from render import OUTRO_SECONDS, encode, narration, spoken_plan
-from storyboard import (CLIPS, DIAGRAM_TEMPLATES, DISCOVERY_DURATIONS, DURATIONS, MAX_DURATION_SEC,
+from storyboard import (CLIPS, DIAGRAM_TEMPLATES, DISCOVERY_DURATIONS, DURATIONS, MAX_DURATION_SEC, MOTION_TEMPLATES,
                         MIN_DURATION_SEC, VISUAL_TYPES, anchor_tokens, episode, find_anchor, flow_prompt,
-                        split_sparse_beats, validate_diagram, validate_visual_beats, visual_beat_text)
+                        split_sparse_beats, validate_diagram, validate_motion_graphic, validate_visual_beats,
+                        visual_beat_text)
 from local_secrets import secret
 from youtube import has_token, read_json, read_token, save_json, sign_in, upload
 
@@ -461,7 +463,7 @@ def normalize_discovery_beats(beats, title, category, subject_keywords=()):
     fallback_keywords = " ".join(subject_words or visuals.keywords(title) or [title])
     category_keywords = " ".join(visuals.keywords(category) or [category])
     normalized = []
-    for beat in beats:
+    for index, beat in enumerate(beats):
         if not isinstance(beat, dict):
             normalized.append(beat)
             continue
@@ -492,6 +494,13 @@ def normalize_discovery_beats(beats, title, category, subject_keywords=()):
             label = _fit_line(callout.get("label"), 32)
             if value and label:
                 item["stat_callout"] = {"value": value, "label": label}
+        if "motion_graphic" in item:
+            try:
+                graphic = validate_motion_graphic(item.pop("motion_graphic"))
+                if graphic["template"] != "HookTitle" or index == 0:
+                    item["motion_graphic"] = graphic
+            except ValueError:
+                pass
         if "diagram" in item:
             if item.get("visual_type") != "diagram" or not isinstance(item.get("diagram"), dict):
                 item.pop("diagram", None)
@@ -577,7 +586,7 @@ def trim_narration_to_limits(hook, explanation, beats=None, *, max_words=DISCOVE
 
 
 def discover_topic(seconds, trends, previous_titles, *, subject_area=None, requests_sent=None,
-                   hq_script=False, loop=False):
+                   hq_script=False, loop=False, enable_remotion=False):
     key = secret("GEMINI_FREE_API_KEY").strip()
     if not key:
         raise ValueError("Set GEMINI_FREE_API_KEY to discover new topics.")
@@ -586,6 +595,7 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
     minimum_beats = 5 if (seconds is not None and seconds >= 30) else 2
     beat_target = "six to ten" if (seconds is None or seconds >= 25) else "four to eight"
     reserved = 0 if loop else OUTRO_SECONDS
+    motion_enabled = remotion_overlays.enabled(enable_remotion)
     context = {"trends": {region: titles[:12] for region, titles in trends.items()},
                "avoid_repeating": previous_titles[:80]}
     if subject_area:
@@ -632,8 +642,9 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         "(for example ['sloth', 'rainforest'] or ['seismic', 'earthquake']). "
         "Anchor every beat's search_query and fallback_video_query directly to the main subject—never output bare generic words like 'eye', 'vision', or 'power' without the subject noun. "
         "Choose visual_type from archival, stock_video, diagram, callout_card, 3d_render. "
-        "Make at least 75 percent of beats archival or stock_video, preferably 80 percent or more. "
-        "Use at most one or two diagram, callout_card, or 3d_render beats for ideas footage cannot show well. "
+        "Plan a mix of real footage, archival material, and technical illustrations across the video. "
+        "Write queries useful for both footage and stills, with distinct subject details for different beats. "
+        "Use at most one diagram or callout_card beat, only when it clarifies something the media cannot show. "
         "Request 3d_render for abstract or technical mechanisms, such as circuitry or internal mechanics. "
         "On at most two beats add a sourced stat_callout with a short value (24 characters max) "
         "and label (32 characters max). Avoid duplicating it in callout_stat. "
@@ -657,7 +668,13 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         "If you cannot provide a specific source, choose another idea. "
         "Give up to four space-separated Instagram hashtags that directly describe the subject. "
         "Do not claim a hashtag is trending. Do not invent footage or a source. "
-        "Return only the requested fields.\n" + json.dumps(context)
+        + ("Add motion_graphic to at most two high-impact beats. Use HookTitle only on Beat 0 "
+           "with props.title, at most 64 characters. Use StatCard with props.value and props.label "
+           "for a sourced statistic. Use ComparisonChart with props.leftLabel, leftValue, rightLabel, "
+           "and rightValue for two sourced nonnegative numbers with the same unit. Optional props.unit "
+           "applies to both chart values or the stat. Use optional duration_sec between 1 and 5.5. "
+           "Omit motion_graphic when it adds no visual value. " if motion_enabled else "")
+        + "Return only the requested fields.\n" + json.dumps(context)
     )
     correction = ""
     active_model = GEMINI_DEFAULT_MODEL
@@ -681,6 +698,14 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
                                         "stat_callout": {"type": "OBJECT", "properties": {
                                             "value": {"type": "STRING"}, "label": {"type": "STRING"}},
                                             "required": ["value", "label"]},
+                                        **({"motion_graphic": {"type": "OBJECT", "properties": {
+                                            "template": {"type": "STRING", "enum": list(MOTION_TEMPLATES)},
+                                            "duration_sec": {"type": "NUMBER"},
+                                            "props": {"type": "OBJECT", "properties": {
+                                                **{name: {"type": "STRING"} for name in
+                                                   ("value", "label", "unit", "title", "leftLabel", "rightLabel")},
+                                                "leftValue": {"type": "NUMBER"}, "rightValue": {"type": "NUMBER"}}}},
+                                            "required": ["template", "props"]}} if motion_enabled else {}),
                                         "diagram": {"type": "OBJECT", "properties": {
                                             "template": {"type": "STRING", "enum": list(DIAGRAM_TEMPLATES)},
                                             "title": {"type": "STRING"}, "unit": {"type": "STRING"},
@@ -694,9 +719,10 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
                                       "required": [*fields, "beats", "icon_query", "real_event", "event_media_url", "event_year", "subject_keywords"]}}}
         if requests_sent is not None:
             requests_sent.append(request_body)
-        response, active_model = call_gemini(
-            key, request_body, hq_script=hq_script, timeout=90 if hq_script else 50,
-        )
+        print(f"Requesting a script from {GEMINI_HQ_MODEL if hq_script else GEMINI_DEFAULT_MODEL}.", flush=True)
+        response, active_model = call_gemini(key, request_body, hq_script=hq_script, timeout=50)
+        if active_model == GEMINI_DEFAULT_MODEL:
+            hq_script = False
         if not response.ok:
             detail = ""
             try:
@@ -819,13 +845,15 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
 
 
 def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None, planner=None,
-               hq_script=False, loop=False):
+               hq_script=False, loop=False, enable_remotion=False):
     if topic.get("language") in PAUSED_LANGUAGES:
         raise ValueError("Hindi production is paused. Choose an English topic for now.")
     if job.exists():
         raise ValueError(f"The output directory already exists: {job}")
     if loop:
         topic = dict(topic, loop=True)
+    if enable_remotion:
+        topic = dict(topic, enable_remotion=True)
     if topic.get("discovery") and not topic.get("discovery_style"):
         topic = discovery_treatment(topic)
     beats = list(topic["beats"])
@@ -1187,6 +1215,7 @@ def cli():
     generate.add_argument("--loop", action="store_true",
                           help="Write and render a seamless loop without a follow card")
     daily = sub.choices["daily"]
+    generate.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
     daily.add_argument("--count", type=int, choices=(1, 2), default=1)
     daily.add_argument("--timezone", default="Asia/Kolkata")
     daily.add_argument("--upload", choices=("private", "unlisted", "public"))
@@ -1209,6 +1238,7 @@ def cli():
     batch_cmd.add_argument("--no-auto-visuals", action="store_true")
     batch_cmd.add_argument("--hq-script", action="store_true")
     batch_cmd.add_argument("--loop", action="store_true")
+    batch_cmd.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
     batch_cmd.add_argument("--platform", choices=("draft", "both", "youtube", "instagram"), default="both")
     batch_cmd.add_argument("--delay-seconds", type=int, default=120)
     batch_cmd.add_argument("--qa-gate", action="store_true")
@@ -1217,6 +1247,7 @@ def cli():
 
 
 def run_discover_batch(args, topics, current_trends):
+    remotion_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
     """Run sequential discovery, QA gating, publishing, and inter-video pacing."""
     import instagram_publish as instagram
     from queue_publish import qa_gate
@@ -1264,14 +1295,16 @@ def run_discover_batch(args, topics, current_trends):
             topic = discover_topic(
                 seconds, current_trends(), titles,
                 subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
-                requests_sent=attempts, hq_script=args.hq_script, loop=args.loop,
+                requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **remotion_options,
             )
             style = styles[(index - 1) % len(styles)]
             topic = discovery_treatment(topic, style)
             if not (args.offline or args.no_auto_visuals):
+                print(f'Sourcing visuals for "{topic["title"]}".', flush=True)
                 visuals.cache_storyboard(topic, requests_sent=attempts)
             job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
-            render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop)
+            print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
+            render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop, **remotion_options)
             completed_renders += 1
             titles.insert(0, topic["title"])
             entry["topic_id"] = topic["id"]
@@ -1408,6 +1441,7 @@ def run(args):
         return
 
     if args.command == "generate":
+        remotion_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
         if args.count > 1 and not args.discover:
             raise ValueError("--count requires --discover.")
         if args.publish_both and not args.discover:
@@ -1433,16 +1467,19 @@ def run(args):
                 try:
                     topic = discover_topic(seconds, current_trends(), titles,
                                            subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
-                                           requests_sent=attempts, hq_script=args.hq_script, loop=args.loop)
+                                           requests_sent=attempts, hq_script=args.hq_script, loop=args.loop,
+                                           **remotion_options)
                     style = styles[(index - 1) % len(styles)]
                     topic = discovery_treatment(topic, style)
                     if not (args.offline or args.no_auto_visuals):
+                        print(f'Sourcing visuals for "{topic["title"]}".', flush=True)
                         visuals.cache_storyboard(topic, requests_sent=attempts)
                 finally:
                     request_log.append({"draft": index, "requests": attempts})
                     save_json(batch / "gemini-requests.json", request_log)
                 job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
-                render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop)
+                print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
+                render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop, **remotion_options)
                 titles.insert(0, topic["title"])
                 jobs.append(job)
             if args.publish_both:
@@ -1462,7 +1499,7 @@ def run(args):
             return
         job = new_output_batch() / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
         render_job(topic, reason, args.seconds, job, args.gemini, trends=current_trends(), planner=args.shot_planner,
-                   hq_script=args.hq_script, loop=args.loop)
+                   hq_script=args.hq_script, loop=args.loop, **remotion_options)
         return
 
     if args.upload and (not has_token(TOKEN) or not args.channel_id or

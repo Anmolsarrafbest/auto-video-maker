@@ -119,15 +119,16 @@ def reserve_slot(provider_id, *, fallback_provider=None):
 
 
 def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fallback_url=None,
-                         max_retries=3, **kwargs):
+                         fallback_timeout=None, max_retries=3, **kwargs):
     """Send an HTTP request under rate-limit spacing with exponential backoff and fallback on 429/503/timeouts."""
     active = reserve_slot(provider_id, fallback_provider=fallback_provider)
     target_url = fallback_url if (active != provider_id and fallback_url) else url
     sender = {"GET": requests.get, "POST": requests.post}.get(method.upper())
     response = None
     for attempt in range(max_retries + 1):
+        options = dict(kwargs, timeout=fallback_timeout) if active != provider_id and fallback_timeout else kwargs
         try:
-            response = sender(target_url, **kwargs) if sender else requests.request(method, target_url, **kwargs)
+            response = sender(target_url, **options) if sender else requests.request(method, target_url, **options)
         except (requests.Timeout, requests.ConnectionError) as error:
             if attempt == max_retries:
                 raise
@@ -153,6 +154,12 @@ def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fa
             continue
         if response.status_code not in (429, 503) or attempt == max_retries:
             return response, active
+        if fallback_provider and active != fallback_provider and fallback_url:
+            print(f"{active} returned HTTP {response.status_code}; switching to {fallback_provider}.",
+                  file=sys.stderr, flush=True)
+            active = reserve_slot(fallback_provider)
+            target_url = fallback_url
+            continue
         retry_after = response.headers.get("Retry-After", "").strip()
         try:
             delay = min(60.0, max(1.0, float(retry_after))) if retry_after else None
@@ -185,6 +192,7 @@ def call_gemini(api_key, payload, *, model="gemini-3.1-flash-lite", fallback_mod
         provider_id=model,
         fallback_provider=fallback_model,
         fallback_url=fallback_url,
+        fallback_timeout=(8, min(timeout, 35)) if fallback_url else None,
         headers={"x-goog-api-key": api_key},
         json=payload,
         timeout=timeout,

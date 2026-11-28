@@ -137,6 +137,7 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--offline", action="store_true", help="Render a draft using local assets only")
     parser.add_argument("--no-auto-visuals", action="store_true", help="Use cached visuals only")
+    parser.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
     args = parser.parse_args()
     if args.offline and args.mode not in {"validate", "draft"}:
         parser.error("--offline supports validate and draft modes.")
@@ -153,7 +154,7 @@ def main():
             job = shorts.new_output_batch() / topic["id"]
             if not (args.offline or args.no_auto_visuals):
                 visuals.cache_storyboard(topic)
-            shorts.render_job(topic, "Spark idea", seconds, job)
+            shorts.render_job(topic, "Spark idea", seconds, job, enable_remotion=args.enable_remotion)
             if args.mode != "draft":
                 publish(job, topic, args.mode)
     except (ValueError, KeyError, OSError, shorts.requests.RequestException, shorts.Timeout) as error:

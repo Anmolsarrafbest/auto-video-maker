@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from pathlib import Path
 import wave
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
@@ -20,6 +21,7 @@ from audio_master import master
 from local_secrets import secret
 from local_voices import windows_pcm
 from production import HINDI, INDIAN_ENGLISH, SCORES, treatment
+import remotion_overlays
 from storyboard import CLIPS, MIN_DURATION_SEC, episode, resolve_visual_timeline
 from visuals import keywords
 import footage
@@ -27,6 +29,7 @@ import footage
 WIDTH, HEIGHT = 720, 1280
 OUTPUT_SIZE = (1080, 1920)
 FPS = int(secret("SHORTS_FPS") or "30")
+OVERLAY_DIR = Path(__file__).resolve().parent / "assets" / "overlays"
 if FPS not in (30, 60):
     raise ValueError("SHORTS_FPS must be 30 or 60.")
 END_CARD = "Follow and subscribe"
@@ -543,14 +546,14 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         elapsed = time - segment["start_time"]
         duration = segment["end_time"] - segment["start_time"]
         key, subpart = segment["beat_id"], segment["part"]
+        record = load_visual(key) if key in storyboard else None
         diagram_frames = ()
-        if segment.get("visual_type") == "diagram":
+        if not record and segment.get("visual_type") == "diagram":
             diagram_frames = load_diagram(key) if segment.get("diagram") and load_diagram else ()
             if diagram_frames:
                 segment["diagram_template"] = segment["diagram"]["template"]
             diagram_frames = diagram_frames or diagram
         use_diagram = bool(diagram_frames)
-        record = load_visual(key) if key in storyboard and not use_diagram else None
         classification = record["kind"] if record else ""
         if use_diagram:
             sequence, portrait, classification = diagram_frames, False, "diagram"
@@ -567,6 +570,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         else:
             sequence, portrait = record["images"], record["portrait"]
         segment["rendered_as"] = classification
+        if record:
+            segment["visual_provider"] = record.get("provider", classification)
         if classification == "video" and "window_end" in record:
             segment["source_start_time"] = record["window_start"]
             segment["source_end_time"] = record["window_end"]
@@ -690,7 +695,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             draw.text((360, 748), visual_context, font=label_font,
                       fill="#F7F3EA", anchor="mm", stroke_width=2, stroke_fill="#121827")
         if (active_segment and active_segment["rendered_as"] != "callout_card"
-                and active_segment.get("callout_stat") and not active_segment.get("stat_callout")):
+                and active_segment.get("callout_stat") and not active_segment.get("stat_callout")
+                and not active_segment.get("rendered_motion_graphic")):
             draw.text((360, 232), active_segment["callout_stat"], font=takeaway_font,
                       fill="#F7F3EA", anchor="mm", stroke_width=2, stroke_fill="#121827")
         if contextual_clip and show_clip and opacity > .5:
@@ -780,6 +786,7 @@ def narration(beats, seconds, voice_path, destination, *, topic=None):
     kokoro_voice = direction.get("kokoro_voice")
 
     def synthesize_plan():
+        print(f'Preparing narration with {"Kokoro" if kokoro_voice else direction["voice"]}.', flush=True)
         if kokoro_voice:
             from local_voices import kokoro_pcm, load_kokoro
 
@@ -793,6 +800,7 @@ def narration(beats, seconds, voice_path, destination, *, topic=None):
             voice = PiperVoice.load(voice_path, use_cuda=False)
 
         def synthesize(index, role, line):
+            print(f"Synthesizing narration {index}/{len(plan)}.", flush=True)
             if direction["voice"] == HINDI:
                 recording = voice_path.parent.parent / "voiceovers" / topic["id"] / f"{index:02}.wav"
                 if not recording.is_file():
@@ -966,22 +974,116 @@ def xfade_frames(ffmpeg, outgoing, incoming, count, slot, scratch):
     return [Image.frombytes("RGB", OUTPUT_SIZE, data[offset:offset + stride]) for offset in range(0, len(data), stride)]
 
 
-def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=False):
+def local_overlay_decoder(ffmpeg, path):
+    """Choose an alpha-aware WebM decoder and reject files without video."""
+    try:
+        info = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True,
+                              text=True, errors="replace", timeout=8).stderr
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    codec = re.search(r"Stream #.*Video: (\w+)", info)
+    if not codec:
+        return None
+    return {"vp8": "libvpx", "vp9": "libvpx-vp9"}.get(codec[1], "") if path.suffix.lower() == ".webm" else ""
+
+
+def prepare_motion_layers(ffmpeg, topic, timeline, storyboard, seconds, *, remotion=False):
+    cutoff = seconds if topic.get("loop") else seconds - OUTRO_SECONDS
+    source = timeline
+    if remotion and not source:
+        source = [{"beat_id": 0, "start_time": 0, "end_time": min(2.5, cutoff),
+                   "motion_graphic": {"template": "HookTitle", "props": {"title": topic["title"][:64]}}}]
+    layers, used_beats = [], set()
+    alpha_folder = (OVERLAY_DIR / "alpha").resolve()
+    for segment in source:
+        key = segment["beat_id"]
+        if key in used_beats or len(layers) == 2:
+            continue
+        start, end = segment["start_time"], min(segment["end_time"], cutoff)
+        if end - start < .4:
+            continue
+        path, decoder, graphic_name = None, "", None
+        if remotion and (graphic := segment.get("motion_graphic")):
+            path = remotion_overlays.render_overlay(graphic, end - start, active=True)
+            if path:
+                graphic_name = graphic["template"]
+                decoder = "libvpx"
+        if not path and (filename := segment.get("overlay_asset")):
+            candidate = (alpha_folder / filename).resolve()
+            if (candidate.parent == alpha_folder and candidate.suffix.lower() in {".webm", ".mov"}
+                    and candidate.is_file() and (decoder := local_overlay_decoder(ffmpeg, candidate)) is not None):
+                path = candidate
+                graphic_name = candidate.name
+        if not path:
+            continue
+        used_beats.add(key)
+        layers.append({"kind": "alpha", "path": path, "decoder": decoder, "start": start, "end": end})
+        segment["rendered_motion_graphic"] = graphic_name
+
+    screen_folder = (OVERLAY_DIR / "screen").resolve()
+    screen = sorted(path for path in screen_folder.glob("*.mp4")
+                    if path.is_file() and path.resolve().parent == screen_folder)
+    still_ranges = [(seg["start_time"], min(seg["end_time"], cutoff)) for seg in timeline
+                    if storyboard.get(seg["beat_id"], {}).get("kind") == "image"
+                    and seg["start_time"] < cutoff]
+    if screen and still_ranges:
+        ambient = random.Random(topic["id"]).choice(screen)
+        if local_overlay_decoder(ffmpeg, ambient) is not None:
+            layers.insert(0, {"kind": "screen", "path": ambient, "ranges": still_ranges})
+    return layers
+
+
+def motion_layer_inputs(layers):
+    args = []
+    for layer in layers:
+        if layer["kind"] == "screen":
+            args.extend(("-stream_loop", "-1"))
+        if decoder := layer.get("decoder"):
+            args.extend(("-c:v", decoder))
+        args.extend(("-i", str(layer["path"])))
+    return args
+
+
+def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=False, layers=()):
     width, height = OUTPUT_SIZE
     accent = "%02x%02x%02x" % ImageColor.getrgb(color)
     total = max(2, round(seconds * FPS))
-    filters = [
+    filters = []
+    base_stream = "0:v"
+    for index, layer in enumerate(layers, 2):
+        asset, base, composed = f"motion{index}", f"base{index}", f"composed{index}"
+        if layer["kind"] == "alpha":
+            start, end = layer["start"], layer["end"]
+            filters.append(
+                f"[{index}:v]trim=duration={end - start:.6f},setpts=PTS-STARTPTS+{start:.6f}/TB,"
+                f"scale={width}:{height}:force_original_aspect_ratio=decrease,format=yuva444p,"
+                f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1[{asset}]")
+            filters.append(
+                f"[{base_stream}][{asset}]overlay=0:0:format=auto:eof_action=pass:repeatlast=0:"
+                f"enable='gte(t,{start:.6f})*lt(t,{end:.6f})'[{composed}]")
+        else:
+            enable = "+".join(f"gte(t,{start:.6f})*lt(t,{end:.6f})" for start, end in layer["ranges"])
+            filters.extend((
+                f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},setsar=1,setpts=PTS-STARTPTS,format=gbrp[{asset}]",
+                f"[{base_stream}]format=gbrp[{base}]",
+                f"[{base}][{asset}]blend=all_mode=screen:all_opacity=0.30:eof_action=pass:"
+                f"repeatlast=0:enable='{enable}'[{composed}]",
+            ))
+        base_stream = composed
+    filters.extend([
         f"color=c=0x{accent}:s={width}x6:r={FPS}:d={seconds}[progress]",
-        f"[0:v]drawbox=x=0:y=ih-6:w=iw:h=6:c=0x121827:t=fill[track]",
+        f"[{base_stream}]drawbox=x=0:y=ih-6:w=iw:h=6:c=0x121827:t=fill[track]",
         f"[track][progress]overlay=x='-w+w*clip((n-1)/{total - 1},0,1)':y=H-h:"
         "eval=frame:shortest=1[overlaid]",
-    ]
+    ])
     overlays = []
     seen = set()
+    covered = {segment["beat_id"] for segment in timeline if segment.get("rendered_motion_graphic")}
     for segment in timeline:
         stat = segment.get("stat_callout")
         key = segment["beat_id"]
-        if not stat or key in seen or len(seen) == 2:
+        if not stat or key in covered or key in seen or len(seen) == 2:
             continue
         start = segment["start_time"]
         end = min(segment["end_time"], start + 2.6, seconds if loop else seconds - OUTRO_SECONDS)
@@ -1097,6 +1199,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
         except (ImportError, OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
             print(f"Manim unavailable for the curated insert ({type(error).__name__}); using graphics.")
     plan = spoken_plan(topic, beats)
+    print("Aligning captions to narration.", flush=True)
     word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
     visual_timeline = resolve_visual_timeline(topic, word_lines, plan, timings, seconds)
     storyboard = plan_video_windows(
@@ -1125,8 +1228,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     theme = treatment(topic)["soundtrack"]
     mastered, audio = master(ffmpeg, wav_path, seconds, topic, theme, SCORES[theme],
                              motion_cues(topic, beats, timings, seconds), visual_timeline=visual_timeline)
-    graphics_filter = motion_overlay_filter(
-        wav_path.parent, visual_timeline, seconds, topic["color"], caption_filter, loop=bool(topic.get("loop")))
+    layers = prepare_motion_layers(ffmpeg, topic, visual_timeline, storyboard, seconds,
+                                   remotion=remotion_overlays.enabled(bool(topic.get("enable_remotion"))))
+    graphics_filter = motion_overlay_filter(wav_path.parent, visual_timeline, seconds, topic["color"],
+                                            caption_filter, loop=bool(topic.get("loop")), layers=layers)
 
     @lru_cache(maxsize=None)
     def animate_flux(path, slot, duration, move):
@@ -1134,19 +1239,25 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-filter_complex_threads", "2",
            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{OUTPUT_SIZE[0]}x{OUTPUT_SIZE[1]}",
-           "-framerate", str(FPS), "-i", "-", "-i", str(mastered), "-filter_complex", graphics_filter,
+           "-framerate", str(FPS), "-i", "-", "-i", str(mastered), *motion_layer_inputs(layers),
+           "-filter_complex", graphics_filter,
            "-map", "[finished]", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
            "-pix_fmt", "yuv420p", "-threads:v", "4", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
            "-movflags", "+faststart", "-t", str(seconds), str(destination)]
+    print(f"Encoding {seconds:g}s of video at {FPS} fps on CPU.", flush=True)
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, cwd=wav_path.parent) as process:
         try:
-            for image in frames(topic, beats, timings, seconds, archive_path, clip, diagram,
-                                visual_timeline=visual_timeline, storyboard=storyboard, load_visual=load_visual,
-                                load_diagram=load_diagram, animate_flux=animate_flux, ffmpeg_overlays=True,
-                                transition_frames=lambda outgoing, incoming, count, slot: xfade_frames(
-                                    ffmpeg, outgoing, incoming, count, slot, wav_path.parent),
-                                icon=icon_mask, credit_icon=lambda: credit(icon, "fallback")):
+            images = frames(topic, beats, timings, seconds, archive_path, clip, diagram,
+                            visual_timeline=visual_timeline, storyboard=storyboard, load_visual=load_visual,
+                            load_diagram=load_diagram, animate_flux=animate_flux, ffmpeg_overlays=True,
+                            transition_frames=lambda outgoing, incoming, count, slot: xfade_frames(
+                                ffmpeg, outgoing, incoming, count, slot, wav_path.parent),
+                            icon=icon_mask, credit_icon=lambda: credit(icon, "fallback"))
+            milestones = {round(seconds * FPS * step / 4): step * 25 for step in (1, 2, 3)}
+            for index, image in enumerate(images, 1):
                 process.stdin.write(image.tobytes())
+                if index in milestones:
+                    print(f"Encoding {milestones[index]}%.", flush=True)
         except BrokenPipeError:
             pass
         finally:
@@ -1159,4 +1270,5 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     used_manim = bool(diagram or any(item.get("diagram_template") for item in visual_timeline))
     return {"diagram_renderer": "manim" if used_manim else "pillow", "caption_timing": caption_timing,
             "resolution": list(OUTPUT_SIZE), "fps": FPS, "audio": audio, "visual_credits": visual_credits,
-            "visual_timeline": visual_timeline}
+            "visual_timeline": visual_timeline,
+            **({"motion_overlays": [layer["path"].name for layer in layers]} if layers else {})}
