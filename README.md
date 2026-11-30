@@ -420,6 +420,24 @@ Record YouTube Studio metrics at the same age after upload so you can compare fo
 python queue_publish.py metrics queue-katherine-johnson --age-hours 48 --stayed 55 --average 81 --engaged 120
 ```
 
+### Performance feedback
+
+Run `python analytics_sync.py` to refresh a private snapshot of the last 60
+days of tracked posts. Discovery Actions runs perform the same sync before
+generation. The workflow keeps the snapshot at `state/analytics_history.json`
+for the run. Local snapshots are ignored by Git. YouTube statistics are
+available for reporting. YouTube retention and share metrics require OAuth
+authorization with `yt-analytics.readonly` and the YouTube Analytics API.
+The existing publish OAuth scopes still work for the basic statistics.
+
+Instagram Reels guide topic and hashtag selection once five posts with
+available views are at least 48 hours old. Enable `instagram_manage_insights`
+on the Facebook Login token for the connected professional account.
+Discovery explores new topics when Insights are missing, stale, or immature.
+Gemini receives editorial guidance about categories, hashtags, and hook
+examples. Raw view counts, engagement figures, and tokens remain outside
+the prompt.
+
 For strict zero GitHub runner spend, keep the cloud workflow disabled. If you later want to run hosted Actions, first check [GitHub Billing](https://github.com/settings/billing). GitHub blocks overages when the account has no valid payment method. If you use a payment method, verify an Actions budget with **Stop usage when budget limit is reached** before enabling hosted runs. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) · [GitHub budget settings](https://docs.github.com/en/billing/how-tos/set-up-budgets)
 
 ## Five-Short cloud pilot

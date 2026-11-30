@@ -132,7 +132,10 @@ def publish(session, config, job, record, day):
     if not instagram_url and config.get("username"):
         instagram_url = f"https://www.instagram.com/{config['username']}/"
     shorts.save_json(path, record)
-    shorts.record_published_history(job, instagram_url=instagram_url)
+    from analytics_sync import hashtags
+
+    shorts.record_published_history(job, instagram_url=instagram_url, ig_media_id=result["id"],
+                                    instagram_hashtags=hashtags(caption(job).splitlines()[-1]))
     print(f"Instagram Reel published. Media ID {result['id']}.")
 
 
