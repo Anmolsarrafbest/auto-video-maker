@@ -70,6 +70,62 @@ def validate_reference(value):
     return url
 
 
+EVIDENCE_HOSTS = {"www.nasa.gov", "science.nasa.gov", "www.usgs.gov", "ocean.si.edu",
+                  "www.si.edu", "www.loc.gov", "www.noaa.gov", "oceanservice.noaa.gov",
+                  "www.britishmuseum.org", "www.metmuseum.org", "www.nhm.ac.uk"}
+
+
+def verify_claim_evidence(source, claim, excerpt):
+    """Verify a quoted claim against an approved primary source."""
+    if not (isinstance(claim, str) and isinstance(excerpt, str)
+            and 12 <= len(claim) <= 350 and 30 <= len(excerpt) <= 700):
+        return False
+    try:
+        reference = validate_reference(source)
+        if reference.hostname not in EVIDENCE_HOSTS or reference.netloc != reference.hostname:
+            return False
+        with requests.get(source, headers=COMMONS_HEADERS, timeout=(4, 8), stream=True,
+                          allow_redirects=False) as response:
+            if response.status_code != 200 or not response.headers.get("Content-Type", "").startswith(
+                    ("text/html", "text/plain")):
+                return False
+            body = bytearray()
+            for chunk in response.iter_content(32768):
+                body.extend(chunk)
+                if len(body) >= 1_500_000:
+                    break
+    except (TypeError, ValueError, requests.RequestException):
+        return False
+    text = body.decode("utf-8", errors="replace")
+    text = re.sub(r"<(script|style|head)\b[^>]*>.*?</\1\s*>", " ", text, flags=re.I | re.S)
+    normalize = lambda value: " ".join(re.findall(r"[\w]+", value.casefold()))
+    page = normalize(unescape(re.sub(r"<[^>]*>", " ", text)))
+    passage = normalize(excerpt)
+    normalized_claim = normalize(claim)
+    # Direct quotation preserves word order, negation, and numerical qualifiers.
+    return (len(passage.split()) >= 6 and f" {passage} " in f" {page} "
+            and len(normalized_claim.split()) >= 4
+            and normalized_claim in {normalize(sentence) for sentence in re.split(r"(?<=[.!?])\s+", excerpt)})
+
+
+def loc_rights_status(item):
+    """Accept affirmative item-level rights and reject conflicting restrictions."""
+    statements = []
+    for name in ("rights_advisory", "rights", "rights_and_access", "access_advisory"):
+        values = item.get(name) or []
+        statements.extend([values] if isinstance(values, str) else values if isinstance(values, list) else [])
+    text = " ".join(statement.casefold() for statement in statements if isinstance(statement, str))
+    if re.search(r"all rights reserved|permission (?:is )?required|\brestricted\b|for educational use only|"
+                 r"rights (?:not evaluated|undetermined)|not (?:known to be |necessarily )?(?:in the )?public domain",
+                 text):
+        return None
+    if re.search(r"^(?:public domain\b)|\b(?:is|are) (?:in the )?public domain\b", text.strip()):
+        return "Public domain"
+    if re.search(r"no known (?:copyright )?restrictions|no known restrictions on publication", text):
+        return "No known restrictions"
+    return None
+
+
 def cache_commons(topic_id, source, *, event_year=""):
     url = validate_reference(source)
     title = unquote(url.path.removeprefix("/wiki/"))
@@ -246,7 +302,17 @@ def loc_candidates(query, media_type=None):
     )
     for item in data.get("results", []):
         item_url = str(item.get("id") or item.get("url") or "")
-        if not item_url.startswith("https://"):
+        address = urlparse(item_url)
+        if (address.scheme != "https" or address.netloc not in {"www.loc.gov", "loc.gov"}
+                or not re.fullmatch(r"/item/[\w.-]+/?", address.path)):
+            continue
+        try:
+            detailed = stock_get("https://www.loc.gov" + address.path, {"fo": "json"},
+                                 headers=COMMONS_HEADERS, provider="loc")
+        except (ValueError, OSError, requests.RequestException):
+            continue
+        rights = loc_rights_status(detailed.get("item") or {})
+        if not rights:
             continue
         resources = [str(u) for u in (item.get("image_url") or []) if isinstance(u, str) and u.startswith("https://")]
         for res in item.get("resources") or []:
@@ -266,7 +332,7 @@ def loc_candidates(query, media_type=None):
             "title": str(item.get("title") or "Library of Congress archive"),
             "keywords": " ".join(str(s) for s in (item.get("subject") or [])),
             "source": item_url,
-            "credit": "Library of Congress · Public domain",
+            "credit": f"Library of Congress · {rights}", "rights_status": rights,
             "url": asset_url,
         }
 
@@ -436,6 +502,7 @@ def cache(topic_id, record):
         finally:
             temporary.unlink(missing_ok=True)
     return {"file": filename, "kind": kind, "source": record["source"], "credit": record["credit"],
+            **{name: record[name] for name in ("provider", "rights_status") if name in record},
             "synthetic": bool(record.get("synthetic")), "automatic": bool(record.get("automatic")),
             "match_text": " ".join((record.get("title", ""), record.get("keywords", "")))}
 
@@ -598,6 +665,8 @@ def read_manifest(topic_id):
 
 def local_asset(record):
     if not record or "file" not in record:
+        return None
+    if urlparse(record.get("source") or "").hostname in {"loc.gov", "www.loc.gov"} and not record.get("rights_status"):
         return None
     folder = FLUX_CACHE if record.get("provider") == "cloudflare_flux" else CACHE
     path = folder / Path(record["file"]).name

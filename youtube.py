@@ -14,6 +14,7 @@ API = "https://www.googleapis.com/youtube/v3"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
           "https://www.googleapis.com/auth/youtube.readonly"]
+ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
 
 
 def save_json(path, value):
@@ -50,7 +51,7 @@ def channel(session):
 
 
 def sign_in(client_path, token_path):
-    flow = InstalledAppFlow.from_client_secrets_file(str(client_path), scopes=SCOPES)
+    flow = InstalledAppFlow.from_client_secrets_file(str(client_path), scopes=[*SCOPES, ANALYTICS_SCOPE])
     credentials = flow.run_local_server(port=0, prompt="consent", timeout_seconds=180)
     with AuthorizedSession(credentials) as session:
         selected = channel(session)

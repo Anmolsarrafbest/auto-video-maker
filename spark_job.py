@@ -69,6 +69,9 @@ def parse_idea(raw):
              "source": source, "aliases": [], "labels": labels,
              "discovery": {"trend": "", "real_event": real_event or bool(event_year),
                            "event_year": event_year, **visual_plan}}
+    for name, limit in (("core_claim", 350), ("evidence_excerpt", 700)):
+        if name in value:
+            topic[name] = field(name, limit)
     if value.get("media_url"):
         media_url = field("media_url", 450)
         visuals.validate_reference(media_url)
@@ -92,6 +95,8 @@ def claim_publication(topic_id):
 def publish(job, topic, destinations):
     import instagram_publish as ig
     import queue_publish
+
+    queue_publish.editorial_gate(job)
 
     youtube_enabled = destinations in {"youtube", "both"}
     instagram_enabled = destinations in {"instagram", "both"}
@@ -154,7 +159,8 @@ def main():
             job = shorts.new_output_batch() / topic["id"]
             if not (args.offline or args.no_auto_visuals):
                 visuals.cache_storyboard(topic)
-            shorts.render_job(topic, "Spark idea", seconds, job, enable_remotion=args.enable_remotion)
+            shorts.render_job(topic, "Spark idea", seconds, job, enable_remotion=args.enable_remotion,
+                              verify_evidence=True)
             if args.mode != "draft":
                 publish(job, topic, args.mode)
     except (ValueError, KeyError, OSError, shorts.requests.RequestException, shorts.Timeout) as error:

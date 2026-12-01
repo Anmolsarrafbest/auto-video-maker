@@ -1,5 +1,6 @@
 """Cache and decode the explicitly reviewed footage catalogue."""
 
+from collections import OrderedDict
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +51,45 @@ def video_duration(ffmpeg, path):
         return 0
     hours, minutes, seconds = map(float, match.groups())
     return 3600 * hours + 60 * minutes + seconds
+
+
+class ClipFrames:
+    """Read a presentation-timed FFmpeg stream with bounded transition lookahead."""
+
+    size = (1080, 1920)
+
+    def __init__(self, ffmpeg, path, fps, offset, duration):
+        self.fps = fps
+        self.index = -1
+        self.frames = OrderedDict()
+        self.process = subprocess.Popen(
+            [ffmpeg, "-v", "error", "-ss", str(offset), "-i", str(path), "-t", str(duration),
+             "-vf", f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps={fps}",
+             "-an", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
+
+    def frame_at(self, elapsed):
+        target = max(0, int(elapsed * self.fps + 1e-7))
+        if target in self.frames:
+            return self.frames[target]
+        stride = self.size[0] * self.size[1] * 3
+        while self.process and self.index < target:
+            data = self.process.stdout.read(stride)
+            if len(data) != stride:
+                self.close()
+                break
+            self.index += 1
+            self.frames[self.index] = Image.frombytes("RGB", self.size, data)
+            if len(self.frames) > max(2, int(self.fps * .25) + 2):
+                self.frames.popitem(last=False)
+        return self.frames.get(target)
+
+    def close(self):
+        if self.process:
+            self.process.stdout.close()
+            if self.process.poll() is None:
+                self.process.terminate()
+            self.process.wait()
+            self.process = None
 
 
 def decode_frames(ffmpeg, path, fps, *, portrait=False, full_bleed=False, offset=0, duration=4):

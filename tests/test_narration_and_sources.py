@@ -9,6 +9,8 @@ from unittest.mock import Mock, patch
 import wave
 
 import shorts
+import analytics_store
+import audio_master
 
 import local_voices
 import rate_limiter
@@ -17,6 +19,49 @@ import visuals
 
 
 class SourcingTests(unittest.TestCase):
+    def test_hosted_quota_survives_reopening_sqlite(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as folder:
+            path = Path(folder) / "performance.db"
+            with (patch.dict(os.environ, {"SHORTS_HOSTED_QUOTA": "sqlite"}),
+                  patch.object(analytics_store, "store_path", return_value=path),
+                  patch.object(rate_limiter, "QUOTA_LOCK", Path(folder) / "quota.lock"),
+                  patch.object(rate_limiter.time, "sleep")):
+                rate_limiter.reserve_slot("coverr")
+                with analytics_store.open_store(path) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM quota_state").fetchone()[0], 1)
+                self.assertEqual(rate_limiter.quota_status()["counts"]["coverr"], 1)
+                self.assertEqual(len(rate_limiter.quota_status()["coverr_hour"]), 1)
+
+    def test_generated_sound_effect_pack_matches_checksums(self):
+        from hashlib import sha256
+
+        self.assertEqual(set(audio_master.EFFECTS), set(audio_master.EFFECT_HASHES))
+        for sound, digest in audio_master.EFFECT_HASHES.items():
+            self.assertEqual(sha256(audio_master.effect_wav(sound)).hexdigest(), digest)
+    def test_loc_requires_item_rights_and_rejects_conflicting_terms(self):
+        self.assertIsNone(visuals.loc_rights_status({}))
+        self.assertIsNone(visuals.loc_rights_status(
+            {"rights_advisory": ["Public domain"], "access_advisory": ["Reproduction restricted"]}))
+        self.assertEqual(visuals.loc_rights_status({"rights_advisory": ["No known restrictions on publication."]}),
+                         "No known restrictions")
+        search = {"results": [{"id": "https://www.loc.gov/item/123/",
+                               "image_url": ["https://tile.loc.gov/image.jpg"]}]}
+        with patch.object(visuals, "stock_get", side_effect=[search, {"item": {}}]):
+            self.assertEqual(list(visuals.loc_candidates("historic event", "image")), [])
+
+    def test_evidence_requires_a_quote_on_the_page_and_includes_the_claim(self):
+        excerpt = "The capsule splashed down on the twenty fourth of July."
+        response = Mock(status_code=200, headers={"Content-Type": "text/html"})
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.iter_content.return_value = [f"<p>{excerpt}</p>".encode()]
+        with patch.object(visuals.requests, "get", return_value=response) as get:
+            self.assertTrue(visuals.verify_claim_evidence("https://www.nasa.gov/history", excerpt, excerpt))
+            self.assertFalse(visuals.verify_claim_evidence("https://www.nasa.gov/history",
+                                                          "The capsule did not splash down.", excerpt))
+            self.assertFalse(visuals.verify_claim_evidence("https://example.org/history", excerpt, excerpt))
+            self.assertEqual(get.call_count, 2)
+
     def test_piper_synthesizes_once_and_keeps_natural_runtime(self):
         topic = {"format": "story"}
         voice = Mock()

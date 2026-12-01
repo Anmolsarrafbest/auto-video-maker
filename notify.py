@@ -64,6 +64,9 @@ def format_summary(summary, *, status="unknown", token_warnings=(), run_url="", 
     lines = [f"Auto Video Maker ({status.upper()})"]
     if summary:
         lines.append(f"Attempted: {attempted} | Rendered: {rendered} | Published: {published}")
+        for name, counts in summary.get("platform_counts", {}).items():
+            label = "YouTube" if name == "youtube" else "Instagram"
+            lines.append(f"{label} {counts['published']}/{counts['requested']}")
     elif summary_text:
         lines.append(summary_text)
     else:
@@ -76,6 +79,11 @@ def format_summary(summary, *, status="unknown", token_warnings=(), run_url="", 
             details.append(f"YT: {item['youtube_url']}")
         if item.get("instagram_url"):
             details.append(f"IG: {item['instagram_url']}")
+        if item.get("music_mode"):
+            details.append(f"Music: {item['music_mode']}, SFX: {item['sfx_count']}")
+        for name, outcome in item.get("platforms", {}).items():
+            if outcome != "published":
+                details.append(f"{name} {outcome}")
         if item.get("qa_skipped"):
             details.append(f"QA skipped: {item.get('error', 'failed QA gate')}")
         elif item.get("error"):

@@ -7,43 +7,55 @@ from unittest.mock import Mock, patch
 
 import analytics_engine as engine
 import shorts
-from youtube import save_json
+import analytics_store as store
 
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
 
-def post(title, category, views, *, hours=72, **fields):
-    return {"title": title, "category": category, "ig_views": views,
-            "published_at": (NOW - timedelta(hours=hours)).isoformat(),
-            "last_synced_at": NOW.isoformat(), **fields}
-
-
 class AnalyticsEngineTests(unittest.TestCase):
-    def test_category_and_hashtag_ranking_excludes_immature_and_youtube_metrics(self):
-        board = engine.build_leaderboard([
-            post("An orbit", "Space", 100, hours=48, ig_likes=6, ig_shares=2, hashtags=["#Orbit", "#orbit"]),
-            post("A planet", "space", 90, hashtags=["#orbit"]),
-            post("An animal", "Nature", 120, yt_views=999999),
-            post("Recent", "Art", 5000, hours=47),
-            post("Unavailable", "Art", None),
-        ], now=NOW)
-        self.assertEqual(board["mature_count"], 3)
-        self.assertEqual(board["winning_categories"][0], {"name": "Space", "average_score": 150, "sample_count": 2})
-        self.assertEqual(board["winning_hashtags"][0]["sample_count"], 2)
-        self.assertEqual(board["top_titles"], ["An orbit", "An animal", "A planet"])
+    def test_editing_brief_requires_repeated_dips_in_same_visual_type(self):
+        rows = [
+            {"video_id": str(i), "runtime_sec": 30, "yt_curve": [[0.3, 0.8], [0.4, 0.6]],
+             "visual_timeline_json": json.dumps([
+                 {"start_time": 9, "end_time": 12, "rendered_as": "callout_card"}
+             ])}
+            for i in range(3)
+        ]
+        self.assertEqual(engine.retention_note(rows[:2]), [])
+        self.assertEqual(engine.retention_note(rows), [
+            "Test a clearer visual demonstration during mid-video callout card segments (n=3)."
+        ])
 
-    def test_explore_cold_start_and_approximately_seventy_percent_exploitation(self):
+    def test_category_aliases_and_minimum_sample_guardrail(self):
+        self.assertEqual(engine.normalize_category("Technology History"), engine.normalize_category("History of Technology"))
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
-            path = Path(folder) / "snapshot.json"
-            rows = [post(f"Space {i}", "Space", 100 + i) for i in range(5)]
-            save_json(path, rows[:4])
-            self.assertEqual(engine.get_generation_guidance(0, path=path, now=NOW)["mode"], "EXPLORE")
-            save_json(path, rows)
-            modes = [engine.get_generation_guidance(i, path=path, now=NOW)["mode"] for i in range(200)]
-            self.assertTrue(115 <= modes.count("EXPLOIT") <= 160)
-            self.assertEqual(engine.get_generation_guidance(0, path=path,
-                             now=NOW + timedelta(days=4))["mode"], "EXPLORE")
+            path = Path(folder) / "performance.db"
+            with store.open_store(path) as db:
+                for index, category in enumerate(["Technology History", "History of Technology", "Nature", "Nature", "Nature"]):
+                    key = str(index)
+                    store.upsert_video(db, key, {"title": key, "category": category, "duration_seconds": 32},
+                                       (NOW - timedelta(days=8)).isoformat())
+                    store.save_receipt(db, key, "youtube", "published")
+                    store.save_observation(db, key, "youtube", NOW.isoformat(), 7,
+                                           {"yt_engagedViews": 100, "yt_averageViewPercentage": 70})
+            guidance = engine.get_generation_guidance(0, path=path, now=NOW)
+            self.assertEqual(guidance["mode"], "EXPLORE")
+            youtube = guidance["platform_guidance"]["youtube"]
+            self.assertEqual(youtube["qualified_categories"], ["nature (n=3, Day 7, 30–45s)"])
+            self.assertEqual(guidance["platform_guidance"]["instagram"]["qualified_categories"], [])
+            with store.open_store(path) as db:
+                store.upsert_video(db, "5", {"title": "Sixth video", "category": "History of Technology",
+                                             "duration_seconds": 33}, NOW.isoformat())
+                store.save_receipt(db, "5", "youtube", "published")
+                store.save_observation(db, "5", "youtube", NOW.isoformat(), 7,
+                                       {"yt_engagedViews": 100, "yt_averageViewPercentage": 99})
+                for key in ("0", "1"):
+                    store.save_observation(db, key, "youtube", NOW.isoformat(), 7,
+                                           {"yt_averageViewPercentage": 90})
+            modes = [engine.get_generation_guidance(i, path=path, now=NOW) for i in range(20)]
+            self.assertTrue(any(item["mode"] == "EXPLOIT" for item in modes))
+            self.assertEqual(modes[0]["winning_categories"], ["technology history (n=3, Day 7, 30–45s)"])
 
     def test_gemini_prompt_injects_editorial_guidance_without_raw_analytics(self):
         guidance = {"mode": "EXPLOIT", "winning_categories": ["Space"], "winning_hashtags": ["#orbit"],

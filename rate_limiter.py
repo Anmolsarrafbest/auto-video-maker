@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import random
 import sys
@@ -34,21 +35,36 @@ def _today():
 
 
 def _load_state(today):
-    if QUOTA_FILE.is_file():
+    data = None
+    if os.environ.get("SHORTS_HOSTED_QUOTA") == "sqlite":
+        from analytics_store import open_store
+
+        with open_store() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS quota_state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
+            row = db.execute("SELECT data FROM quota_state WHERE id=1").fetchone()
+            if row:
+                data = json.loads(row["data"])
+    elif QUOTA_FILE.is_file():
         try:
             data = json.loads(QUOTA_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                counts = data.get("counts", {}) if data.get("date") == today else {}
-                last_called = data.get("last_called", {})
-                if isinstance(counts, dict) and isinstance(last_called, dict):
-                    return {"date": today, "counts": counts, "last_called": last_called,
-                            "coverr_hour": data.get("coverr_hour", []), "flux": data.get("flux", {})}
         except (OSError, ValueError):
             pass
+    if isinstance(data, dict):
+        counts = data.get("counts", {}) if data.get("date") == today else {}
+        last_called = data.get("last_called", {})
+        if isinstance(counts, dict) and isinstance(last_called, dict):
+            return {"date": today, "counts": counts, "last_called": last_called,
+                    "coverr_hour": data.get("coverr_hour", []), "flux": data.get("flux", {})}
     return {"date": today, "counts": {}, "last_called": {}}
 
 
 def _save_state(data):
+    if os.environ.get("SHORTS_HOSTED_QUOTA") == "sqlite":
+        from analytics_store import open_store
+
+        with open_store() as db:
+            db.execute("INSERT OR REPLACE INTO quota_state VALUES (1, ?)", (json.dumps(data),))
+        return
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     temporary = QUOTA_FILE.with_suffix(".tmp")
     temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")

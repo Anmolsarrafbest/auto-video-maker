@@ -112,6 +112,14 @@ def approval_matches(job):
     return production.get("production_revision") == 2 and shorts.read_json(review) == review_signature(job)
 
 
+def editorial_gate(job, metadata=None):
+    meta = metadata if metadata is not None else shorts.read_json(job / "metadata.json")
+    flags = meta.get("editorial_flags") or []
+    if (flags or meta.get("needs_review")) and not approval_matches(job):
+        reason = " ".join(flags) or "This draft needs editorial review."
+        raise ValueError(f"{reason} Review the draft and run python queue_publish.py approve {job.name}.")
+
+
 def prepare(args, topics):
     if args.language in shorts.PAUSED_LANGUAGES:
         raise ValueError("Hindi production is paused. Choose an English topic for now.")
@@ -194,14 +202,17 @@ def refresh(args, topics):
 
 
 def approve(job, topics):
-    if (job / "upload.json").is_file():
-        raise ValueError("This video already has an upload record.")
     meta = shorts.read_json(job / "metadata.json")
+    discovered = isinstance(meta.get("discovery"), dict)
+    if (job / "upload.json").is_file() and not discovered:
+        raise ValueError("This video already has an upload record.")
     if meta.get("production", {}).get("production_revision") != 2:
         raise ValueError("Run python queue_publish.py refresh before approving this older draft.")
     if meta.get("language") == "hi" and meta["production"]["voice"] != "Recorded Hindi narration":
         raise ValueError("Re-record and render this Hindi draft before approving it.")
     topic = next((item for item in topics if item["id"] == meta["topic_id"]), None)
+    if discovered and topic is None:
+        topic = {"source": meta["source"], "aliases": [], "verified_discovery": True}
     if topic is None or topic["source"] not in meta["description"]:
         raise ValueError("The draft description must include its original fact source.")
     if meta["production"].get("archive_source"):
@@ -212,12 +223,13 @@ def approve(job, topics):
     clip_source = meta["production"].get("clip_source")
     if clip_source and clip_source not in meta["description"]:
         raise ValueError("Restore the clip source in the description before approving the Short.")
-    default = shorts.youtube_metadata(topic)
-    allowed = {word.lower() for word in default["description"].splitlines()[-1].split()}
-    allowed.update("#" + shorts.cleaned(alias).replace(" ", "") for alias in topic["aliases"])
-    used = set(re.findall(r"(?<!\w)#[\w]+", meta["title"] + " " + meta["description"].lower()))
-    if any(tag.lower() not in allowed for tag in used):
-        raise ValueError("The draft contains a hashtag outside this topic's approved list.")
+    if not topic.get("verified_discovery"):
+        default = shorts.youtube_metadata(topic)
+        allowed = {word.lower() for word in default["description"].splitlines()[-1].split()}
+        allowed.update("#" + shorts.cleaned(alias).replace(" ", "") for alias in topic["aliases"])
+        used = set(re.findall(r"(?<!\w)#[\w]+", meta["title"] + " " + meta["description"].lower()))
+        if any(tag.lower() not in allowed for tag in used):
+            raise ValueError("The draft contains a hashtag outside this topic's approved list.")
     signature = review_signature(job)
     for other in shorts.completed_jobs():
         if other != job and ((other / "review.json").is_file() or (other / "upload.json").is_file()):
@@ -326,7 +338,8 @@ def main():
             elif args.command == "publish":
                 publish(args)
             else:
-                job = next((item for item in jobs() if item.name == args.job), None)
+                candidates = shorts.completed_jobs() if args.command == "approve" else jobs()
+                job = next((item for item in candidates if item.name == args.job), None)
                 if job is None:
                     raise ValueError("Choose an existing queue job from the status command.")
                 if args.command == "approve":

@@ -1,74 +1,98 @@
-"""Turn mature Instagram performance into editorial guidance."""
+"""Build separate editorial guidance from comparable platform observations."""
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import hashlib
-import re
+import json
+from statistics import median
 
-from analytics_sync import SNAPSHOT, count, timestamp
-from youtube import read_json
+from analytics_store import guidance_rows, normalize_category, store_path
+
+MIN_SAMPLES = 3
 
 
-def build_leaderboard(rows, *, now=None):
-    now = now or datetime.now(timezone.utc)
-    categories, tags = defaultdict(list), defaultdict(list)
-    mature = []
+def retention_note(rows):
+    recurring = defaultdict(set)
+    for row in rows:
+        points = row.get("yt_curve") or []
+        if len(points) < 2:
+            continue
+        timeline = json.loads(row.get("visual_timeline_json") or "[]")
+        for beat in timeline:
+            if not 0.2 <= beat["start_time"] / row["runtime_sec"] <= 0.8:
+                continue
+            before = min(points, key=lambda p: abs(p[0] - beat["start_time"] / row["runtime_sec"]))
+            after = min(points, key=lambda p: abs(p[0] - beat["end_time"] / row["runtime_sec"]))
+            kind = beat.get("rendered_as")
+            if kind and before[1] - after[1] >= 0.12:
+                recurring[kind].add(row["video_id"])
+    return [f"Test a clearer visual demonstration during mid-video {kind.replace('_', ' ')} segments (n={len(ids)})."
+            for kind, ids in sorted(recurring.items()) if len(ids) >= MIN_SAMPLES]
+
+
+def build_leaderboard(rows, *, platform="youtube"):
+    groups = defaultdict(list)
     seen = set()
     for row in rows:
-        if not isinstance(row, dict):
+        if row.get("platform") != platform:
             continue
-        published = timestamp(row.get("ig_published_at") or row.get("published_at"))
-        views = count(row.get("ig_views"))
-        if views is None or not published or now - published < timedelta(hours=48):
+        category = row.get("normalized_category") or normalize_category(row.get("raw_category"))
+        runtime = row.get("runtime_sec")
+        checkpoint = row.get("checkpoint")
+        if not category or not runtime or checkpoint not in (2, 7):
             continue
-        media = row.get("ig_media_id")
-        if media and media in seen:
+        if platform == "youtube":
+            if not row.get("yt_engagedViews") or row.get("yt_averageViewPercentage") is None:
+                continue
+        elif row.get("ig_views") is None:
             continue
-        if media:
-            seen.add(media)
-        score = views + 10 * (count(row.get("ig_likes")) or 0) + 25 * (count(row.get("ig_shares")) or 0)
-        mature.append((score, str(row.get("title") or "").strip()))
-        category = str(row.get("category") or "").strip()
-        if category:
-            categories[category.casefold()].append((category, score))
-        for tag in {tag.casefold() for tag in row.get("hashtags") or ()
-                    if isinstance(tag, str) and re.fullmatch(r"#[\w]{2,45}", tag)}:
-            tags[tag].append((tag, score))
+        key = (row["video_id"], checkpoint)
+        if key in seen:
+            continue
+        seen.add(key)
+        groups[checkpoint, int(runtime // 15), category].append(row)
 
-    def rank(groups):
-        entries = [{"name": samples[0][0], "average_score": sum(score for _, score in samples) / len(samples),
-                    "sample_count": len(samples)} for samples in groups.values()]
-        return sorted(entries, key=lambda item: (-item["average_score"], -item["sample_count"], item["name"].casefold()))
+    cohorts = defaultdict(list)
+    editorial = []
+    for (day, length, category), samples in groups.items():
+        if len(samples) < MIN_SAMPLES:
+            continue
+        if platform == "youtube":
+            quality = median(row["yt_averageViewPercentage"] for row in samples)
+            volume = median(row["yt_engagedViews"] for row in samples)
+            editorial.extend(retention_note(samples))
+        else:
+            quality = median(row["ig_views"] for row in samples)
+            volume = median(row.get("ig_shares") or 0 for row in samples)
+        cohorts[day, length].append((quality, volume, category, len(samples)))
 
-    category_ranks, hashtag_ranks = rank(categories), rank(tags)
-    return {
-        "mature_count": len(mature), "category_leaderboard": category_ranks, "hashtag_leaderboard": hashtag_ranks,
-        "winning_categories": category_ranks[:3], "winning_hashtags": hashtag_ranks[:5],
-        "underperforming_categories": list(reversed(category_ranks[-2:])),
-        "top_titles": [title for _, title in sorted(mature, key=lambda row: (-row[0], row[1])) if title][:3],
-    }
+    winners = []
+    qualified = []
+    selected = set()
+    for day, length in sorted(cohorts, reverse=True):
+        candidates = sorted(cohorts[day, length], reverse=True)
+        # A single eligible category has no like-for-like comparison.
+        for _, _, category, n in candidates:
+            qualified.append(f"{category.replace('_', ' ')} (n={n}, Day {day}, {length * 15}–{(length + 1) * 15}s)")
+        if len(candidates) < 2:
+            continue
+        quality, volume, category, n = candidates[0]
+        if (quality, volume) == candidates[1][:2] or category in selected:
+            continue
+        selected.add(category)
+        winners.append(f"{category.replace('_', ' ')} (n={n}, Day {day}, {length * 15}–{(length + 1) * 15}s)")
+    return {"winning_categories": winners[:3], "qualified_categories": qualified,
+            "editing_briefs": list(dict.fromkeys(editorial))[:3]}
 
 
-def get_generation_guidance(slot_index, *, path=SNAPSHOT, now=None):
+def get_generation_guidance(slot_index, *, path=None, now=None, platform="youtube"):
     now = now or datetime.now(timezone.utc)
-    try:
-        rows = read_json(path)
-    except (OSError, ValueError):
-        rows = []
-    # A stale snapshot must not keep steering drafts after an analytics sync stops.
-    recent = [row for row in rows if isinstance(row, dict) and
-              (synced := timestamp(row.get("last_synced_at"))) and timedelta(0) <= now - synced <= timedelta(days=3)
-              ] if isinstance(rows, list) else []
-    board = build_leaderboard(recent, now=now)
-    winners = [entry["name"] for entry in board["winning_categories"]]
+    rows = guidance_rows(path or store_path(), now)
+    boards = {name: build_leaderboard(rows, platform=name) for name in ("youtube", "instagram")}
+    active = boards[platform]
     seed = f"{now.date()}:{slot_index}".encode()
     bucket = int.from_bytes(hashlib.sha256(seed).digest()[:4], "big") % 10
-    exploit = board["mature_count"] >= 5 and bool(board["winning_categories"]) and bucket < 7
-    return {
-        "mode": "EXPLOIT" if exploit else "EXPLORE",
-        "winning_categories": winners,
-        "winning_hashtags": [entry["name"] for entry in board["winning_hashtags"]],
-        "underperforming_categories": [entry["name"] for entry in board["underperforming_categories"]
-                                       if entry["name"] not in winners],
-        "top_example_titles": board["top_titles"],
-    }
+    exploit = bool(active["winning_categories"]) and bucket < 7
+    return {"mode": "EXPLOIT" if exploit else "EXPLORE",
+            "platform": platform, "winning_categories": active["winning_categories"],
+            "platform_guidance": boards}

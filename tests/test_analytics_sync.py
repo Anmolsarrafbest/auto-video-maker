@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import analytics_sync as sync
+import analytics_store as store
 import instagram_publish
 import shorts
 
@@ -51,7 +52,7 @@ class AnalyticsSyncTests(unittest.TestCase):
         history = [{"title": "An orbit", "topic_id": "venus-spin", "date": "2026-11-25",
                     "instagram_url": "https://www.instagram.com/reel/sample/?test=1"}]
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
-            snapshot = Path(folder) / "analytics_history.json"
+            snapshot = Path(folder) / "performance.db"
             with (
                 patch.object(shorts, "completed_jobs", return_value=[]),
                 patch.object(sync, "secret", return_value="test-token"),
@@ -65,7 +66,8 @@ class AnalyticsSyncTests(unittest.TestCase):
                     reply({"data": [{"name": "views", "values": [{"value": 12}]}]}),
                 ]
                 rows = sync.sync_history(history, snapshot, now=now)
-            self.assertEqual(sync.read_json(snapshot), rows)
+            with store.open_store(snapshot) as db:
+                self.assertIn('"ig_views": 12', db.execute("SELECT metrics_json FROM observations").fetchone()[0])
             self.assertEqual(rows[0]["ig_media_id"], "456")
             self.assertEqual(rows[0]["category"], "Space")
             self.assertEqual(rows[0]["hashtags"], ["#orbit"])
@@ -77,7 +79,7 @@ class AnalyticsSyncTests(unittest.TestCase):
         history = [{"title": "An orbit", "date": "2026-11-25", "ig_media_id": str(media)}
                    for media in (123, 456)]
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
-            snapshot = Path(folder) / "analytics_history.json"
+            snapshot = Path(folder) / "performance.db"
             with (
                 patch.object(shorts, "completed_jobs", return_value=[]),
                 patch.object(sync, "secret", return_value="test-token"),
@@ -90,3 +92,46 @@ class AnalyticsSyncTests(unittest.TestCase):
             session.get.assert_called_once()
             self.assertEqual(len(rows), 2)
             self.assertNotIn("ig_views", rows[0])
+
+    def test_legacy_youtube_token_and_failed_sync_preserve_last_observation(self):
+        from datetime import timedelta
+
+        now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        history = [{"title": "An orbit", "date": "2026-11-25", "video_id": "abcdefghijk"}]
+        with TemporaryDirectory(dir=shorts.ROOT) as folder:
+            path = Path(folder) / "performance.db"
+            with (
+                patch.object(shorts, "completed_jobs", return_value=[]),
+                patch.object(sync, "secret", return_value=""),
+                patch.object(instagram_publish, "CONFIG", Path(folder) / "no-config"),
+                patch.object(sync, "read_token", return_value={"credentials": {}, "channel": {"id": "owner"}}),
+                patch.object(sync.Credentials, "from_authorized_user_info", return_value=Mock(scopes=[])),
+                patch.object(sync, "AuthorizedSession"),
+                patch.object(sync, "fetch_youtube_retention") as retention,
+                patch.object(sync, "fetch_youtube_stats", side_effect=[
+                    {"abcdefghijk": {"yt_views": 12, "yt_channel_id": "owner"}}, {}
+                ]),
+            ):
+                rows = sync.sync_history(history, path, now=now)
+                self.assertEqual(rows[0]["yt_views"], 12)
+                sync.sync_history(history, path, now=now + timedelta(days=1))
+                retention.assert_not_called()
+            with store.open_store(path) as db:
+                observations = db.execute("SELECT metrics_json FROM observations").fetchall()
+                self.assertEqual([row[0] for row in observations], ['{"yt_views": 12}'])
+                attempts = db.execute("SELECT detail FROM sync_attempts WHERE platform='youtube'").fetchall()
+                self.assertEqual([row[0] for row in attempts], ["missing yt-analytics.readonly"] * 2)
+
+    def test_detail_and_curve_use_separate_report_shapes(self):
+        now = datetime(2026, 11, 30, tzinfo=timezone.utc)
+        session = Mock()
+        session.get.side_effect = [
+            reply({"columnHeaders": [{"name": k} for k in ("video", "views", "engagedViews", "averageViewPercentage")],
+                   "rows": [["abc", 400, 100, 80.5]]}),
+            reply({"columnHeaders": [{"name": k} for k in ("elapsedVideoTimeRatio", "audienceWatchRatio")],
+                   "rows": [[0.02, 0.9], [0.01, 1.1]]}),
+        ]
+        self.assertEqual(sync.fetch_youtube_retention(session, ["abc"], now, now)["abc"]["yt_engagedViews"], 100)
+        self.assertEqual(sync.fetch_youtube_retention_curve(session, "abc", now, now), [[0.01, 1.1], [0.02, 0.9]])
+        self.assertEqual(session.get.call_args_list[0].kwargs["params"]["sort"], "-views")
+        self.assertEqual(session.get.call_args.kwargs["params"]["filters"], "video==abc")

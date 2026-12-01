@@ -9,7 +9,7 @@ import visuals
 from PIL import Image
 from audio_master import transition_cues
 from hindi_captions import ass_filter, build_word_timeline
-from render import frames, place_visual
+from render import frames, place_visual, plan_video_windows
 from queue_publish import inspect_draft
 from spark_job import parse_idea
 from storyboard import MAX_VISUAL_SECONDS, resolve_visual_timeline, validate_diagram, validate_visual_beats
@@ -20,6 +20,25 @@ def visual_beat(index, anchor, query="blue light", kind="stock_video"):
 
 
 class TimedBeatsTests(unittest.TestCase):
+    def test_subdivided_clip_keeps_source_position(self):
+        topic = {"id": "discovered-light", "title": "Light bends", "category": "Physics",
+                 "format": "story", "opening": "statement", "scene": "discovery", "color": "#91DFDA",
+                 "discovery": {"beats": []}, "discovery_style": "field-notes", "labels": ["Light", "Bends"]}
+        timeline = [dict(visual_beat(0, "Watch light"), part=i, start_time=i * 2, end_time=(i + 1) * 2)
+                    for i in range(2)]
+        assets = plan_video_windows({0: {"kind": "video", "path": "test.mp4"}}, timeline, lambda _: 8)
+        stream = Mock()
+        stream.frame_at.return_value = Image.new("RGB", (1080, 1920))
+        played = []
+        with patch("render.FPS", 2):
+            for frame in frames(topic, ["Watch light.", "Light bends."], [(0, 1), (1, 3.5)], 4,
+                                visual_timeline=timeline, storyboard=assets,
+                                load_visual=lambda key: dict(assets[key], stream=stream),
+                                archive_counts=played):
+                self.assertEqual(frame.size, (1080, 1920))
+        self.assertEqual([call.args[0] for call in stream.frame_at.call_args_list], [i / 2 for i in range(8)])
+        self.assertEqual([segment["source_start_time"] for segment in timeline], [0, 2])
+        self.assertEqual(played, [i / 2 for i in range(8)])
     def test_estimated_repeated_anchors_and_bounded_segments(self):
         text = "Blue light bends. Blue light scatters."
         plan = [("hook", "Watch closely.", .14), ("answer", text, .25)]

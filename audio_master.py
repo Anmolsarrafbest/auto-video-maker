@@ -1,10 +1,14 @@
 """Build and master a CPU-only soundtrack from local media or a MIDI score."""
 
+import argparse
+import hashlib
+import io
 from pathlib import Path
 import random
 import re
 import shutil
 import subprocess
+import struct
 import sys
 import wave
 
@@ -15,6 +19,59 @@ PROGRAMS = {
     "ambient synth": (89, 81, 38), "felt piano": (0, 46, 32), "syncopated marimba": (12, 11, 32),
     "slow instrumental swell": (48, 10, 33), "orbital groove": (89, 4, 38),
 }
+
+EFFECTS = {"pop": (7680, 490, 800, 0), "whoosh": (14400, 140, 120, 1),
+           "chime": (31200, 740, 150, 0), "shutter": (8640, 200, 350, 1)}
+EFFECT_HASHES = {
+    "pop": "d57415753774b3c40ebcb02160c26cdff4f1588e2dcdd747ca4dbd68cc92bb72",
+    "whoosh": "df07b82602ff96984af22ded49193cd11cae92271c728df8049770453f3e33b6",
+    "chime": "5eecdc4c6cde1699dee1ce2c55438d03d99720e5fa83966703c36a5628f5e113",
+    "shutter": "db93210ee05ae49984eb6b677413025595217fe36769a479a110f312c66b5354",
+}
+
+
+def effect_wav(name):
+    """Build the original repository SFX pack with platform-independent PCM."""
+    length, pitch, sweep, noise = EFFECTS[name]
+    data = bytearray()
+    rng = 49
+    for index in range(length):
+        rng = (1664525 * rng + 1013904223) & 0xffffffff
+        phase = (index * (pitch * length + index * sweep // 2) // length) % 48000
+        triangle = 24000 - 2 * abs(phase - 24000)
+        if noise:
+            triangle = (triangle + ((rng >> 16) - 32768) * 2) // 3
+        envelope = min(index * 10, length - index)
+        sample = triangle * envelope * envelope // (length * length * 3)
+        data.extend(struct.pack("<h", sample))
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        wav.writeframes(data)
+    return output.getvalue()
+
+
+def setup_audio_assets(soundfont):
+    if not soundfont.is_file():
+        raise ValueError("Install the verified FluidR3 SoundFont first.")
+    with soundfont.open("rb") as source:
+        header = source.read(12)
+    if header[:4] != b"RIFF" or header[8:] != b"sfbk":
+        raise ValueError("The audio bank is not an SF2 SoundFont.")
+    (CACHE / "sfx").mkdir(parents=True, exist_ok=True)
+    bank = CACHE / "soundfont.sf2"
+    if soundfont.resolve() != bank.resolve():
+        shutil.copyfile(soundfont, bank)
+    for name, expected in EFFECT_HASHES.items():
+        data = effect_wav(name)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError(f"Audio pack checksum mismatch for {name}.wav")
+        destination = CACHE / "sfx" / f"{name}.wav"
+        if not destination.exists():
+            destination.write_bytes(data)
+        if hashlib.sha256(destination.read_bytes()).hexdigest() != expected:
+            raise ValueError(f"Existing {destination} differs from the verified SFX pack.")
+    print("Audio pack ready. Original MIDI music scores, FluidR3 SoundFont, and four verified effects.")
 
 
 def midi_music(destination, theme, score, topic_id, seconds):
@@ -145,6 +202,9 @@ def master(ffmpeg, narration, seconds, topic, theme, score, cues, *, visual_time
                 source, music = target, "SoundFont MIDI"
         except (ImportError, ValueError, OSError, subprocess.CalledProcessError) as error:
             print(f"SoundFont unavailable ({type(error).__name__}); continuing with narration.", file=sys.stderr)
+    require_pack = secret("SHORTS_REQUIRE_AUDIO") == "true"
+    if require_pack and not source:
+        raise ValueError("The hosted renderer could not produce its configured music.")
     cmd = [ffmpeg, "-v", "error", "-y", "-i", str(narration)]
     graph = ["[0:a]aformat=sample_rates=48000:channel_layouts=stereo[voice]"]
     mix = ["[voice]"]
@@ -200,7 +260,15 @@ def master(ffmpeg, narration, seconds, topic, theme, score, cues, *, visual_time
     graph.append("".join(mix) + f"amix=inputs={len(mix)}:duration=first:normalize=0,"
                  "loudnorm=I=-14:TP=-1.5:LRA=11[out]")
     destination = narration.with_name("master.wav")
+    if require_pack and not cue_count:
+        raise ValueError("The hosted renderer found no usable sound effects.")
     subprocess.run(cmd + ["-filter_complex", ";".join(graph), "-map", "[out]", "-ar", "48000",
                           "-ac", "2", "-t", str(seconds), str(destination)], check=True)
     return destination, {"music": music, "sfx_cues": cue_count, "transition_sfx": placed_accents,
                          "track": source.name if music == "local track" else None}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Prepare the verified local audio pack.")
+    parser.add_argument("--soundfont", type=Path, required=True)
+    setup_audio_assets(parser.parse_args().soundfont)

@@ -422,21 +422,63 @@ python queue_publish.py metrics queue-katherine-johnson --age-hours 48 --stayed 
 
 ### Performance feedback
 
-Run `python analytics_sync.py` to refresh a private snapshot of the last 60
-days of tracked posts. Discovery Actions runs perform the same sync before
-generation. The workflow keeps the snapshot at `state/analytics_history.json`
-for the run. Local snapshots are ignored by Git. YouTube statistics are
-available for reporting. YouTube retention and share metrics require OAuth
-authorization with `yt-analytics.readonly` and the YouTube Analytics API.
-The existing publish OAuth scopes still work for the basic statistics.
+Run `python analytics_sync.py` to collect metrics for up to 60 days of tracked
+posts. The SQLite database lives in ignored `state/performance.db`. It stores
+video metadata, platform receipts, dated observations, and sync attempts.
+Failed requests leave earlier observations intact. YouTube observations expire
+after 30 days unless collected again from the API.
 
-Instagram Reels guide topic and hashtag selection once five posts with
-available views are at least 48 hours old. Enable `instagram_manage_insights`
-on the Facebook Login token for the connected professional account.
-Discovery explores new topics when Insights are missing, stale, or immature.
-Gemini receives editorial guidance about categories, hashtags, and hook
-examples. Raw view counts, engagement figures, and tokens remain outside
-the prompt.
+1. Enable **YouTube Analytics API** in the Google Cloud project used for
+   YouTube OAuth. Run `python shorts.py connect-youtube` and consent to the
+   additional read-only analytics scope. Replace the GitHub Actions secret
+   `YOUTUBE_TOKEN_JSON` with the updated local value. Existing tokens still
+   support uploads and basic statistics. Instagram reports require
+   `instagram_manage_insights`.
+2. For persistent Actions state, initialize a **separate private repository**.
+   Create a release tagged `performance-state` there, for example with
+   `gh release create performance-state --repo OWNER/PRIVATE-REPO --title "Performance state" --notes "Private workflow storage"`.
+   In the video maker repository, set the Actions variable
+   `PERFORMANCE_STATE_REPOSITORY` to `OWNER/PRIVATE-REPO` and the Actions secret
+   `PERFORMANCE_STATE_TOKEN` to a fine-grained token restricted to that private
+   repository with **Contents: Read and write**. The workflow validates the
+   repository's visibility, uploads a replacement SQLite backup, then removes
+   older backups. Without these settings, Actions uses temporary runner state.
+3. For a partial upload, retry the original draft with
+   `python shorts.py publish-both JOB_FOLDER --qa-gate`. On GitHub Actions, use
+   the original run's ID in `retry_run_id` while its `discovered-shorts`
+   artifact is available and private state is configured. Confirm any pending
+   upload with a missing original receipt in the platform dashboard before
+   attempting it again.
+
+YouTube Day 2 and Day 7 use report dates in Pacific time and allow for
+reporting lag. Instagram checkpoints use the observed age after publication.
+Discovery compares within platform, checkpoint, and 15-second runtime bands.
+A category needs at least three comparable posts to qualify for a
+recommendation. Gemini receives category guidance, sample sizes, and editing
+briefs. Owner-only metrics and retention curves stay in SQLite.
+
+### Editorial review and hosted audio
+
+Discovery and Spark drafts with unresolved claim evidence or media rights
+are saved for review. Automatic verification expects a spoken core claim
+quoted in a passage on an approved primary-source page. Paraphrased claims
+and citations outside the approved source list can be reviewed manually.
+Check the evidence and every visual's usage terms, then approve the existing
+draft before retrying it.
+
+```powershell
+python queue_publish.py approve JOB_FOLDER
+python shorts.py publish-both JOB_FOLDER --qa-gate
+```
+
+The discovery workflow installs FluidSynth and the verified FluidR3 GM
+SoundFont, builds the repository's checksum-checked SFX pack, and renders
+original MIDI backing music when no local track is supplied. Run summaries
+include the music mode and count of effects actually mixed. The discovery
+workflow saves quota counters with private SQLite state when configured and
+uses a runner cache otherwise. Cache eviction can reset runner-cache counters.
+The SoundFont package ships its license at
+`/usr/share/doc/fluid-soundfont-gm/copyright`.
 
 For strict zero GitHub runner spend, keep the cloud workflow disabled. If you later want to run hosted Actions, first check [GitHub Billing](https://github.com/settings/billing). GitHub blocks overages when the account has no valid payment method. If you use a payment method, verify an Actions budget with **Stop usage when budget limit is reached** before enabling hosted runs. [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) · [GitHub budget settings](https://docs.github.com/en/billing/how-tos/set-up-budgets)
 

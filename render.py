@@ -488,7 +488,7 @@ def discovery_canvas(style, base, accent, time, label, phase, icon=None):
 
 def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(),
            *, visual_timeline=(), storyboard=None, load_visual=None, load_diagram=None, icon=None, credit_icon=None,
-           animate_flux=None, transition_frames=None, ffmpeg_overlays=False):
+           animate_flux=None, transition_frames=None, ffmpeg_overlays=False, archive_counts=None):
     accent = ImageColor.getrgb(topic["color"])
     theme = treatment(topic)["theme"]
     base, _, border, caption_fill, radius = PALETTES[theme]
@@ -555,6 +555,27 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             diagram_frames = diagram_frames or diagram
         use_diagram = bool(diagram_frames)
         classification = record["kind"] if record else ""
+        if classification == "video":
+            offset = record.get("window_start", 0)
+            origin = record.get("timeline_start", segment["start_time"])
+            source_start = offset + segment["start_time"] - origin
+            source_end = min(record.get("window_end", float("inf")), offset + segment["end_time"] - origin)
+            source = None
+            if "stream" in record:
+                frame_time = time if time < segment["end_time"] else (math.ceil(segment["end_time"] * FPS) - 1) / FPS
+                source = record["stream"].frame_at(max(0, frame_time - origin))
+            elif record.get("images"):
+                source = record["images"][min(len(record["images"]) - 1, int(max(0, time - origin) * FPS))]
+            if source is not None:
+                segment["rendered_as"] = "video"
+                segment["source_start_time"] = round(source_start, 6)
+                segment["source_end_time"] = round(source_end, 6)
+                if time < segment["end_time"]:
+                    segment["last_moving_frame"] = max(segment.get("last_moving_frame", -1), round(time * FPS))
+                segment["visual_provider"] = record.get("provider", "video")
+                segment["full_bleed"] = True
+                return place_visual(source, (0, 0), time, portrait=True, full_bleed=True), record.get("context_label")
+            record, classification = None, ""
         if use_diagram:
             sequence, portrait, classification = diagram_frames, False, "diagram"
         elif not record:
@@ -565,16 +586,13 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             label = labels[slot]
             if same_label and not segment.get("callout_stat"):
                 label = " ".join(segment["anchor_text"].split()[:5])
-            segment["rendered_as"] = "callout_card"
+            segment.setdefault("rendered_as", "callout_card")
             return discovery_canvas(style, base, accent, time, label, elapsed, icon), None
         else:
             sequence, portrait = record["images"], record["portrait"]
         segment["rendered_as"] = classification
         if record:
             segment["visual_provider"] = record.get("provider", classification)
-        if classification == "video" and "window_end" in record:
-            segment["source_start_time"] = record["window_start"]
-            segment["source_end_time"] = record["window_end"]
         framing = subpart if classification != "image" else 0
         if framing and not use_diagram:
             segment["reframed"] = True
@@ -613,7 +631,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         replay_progress = min(1, max(0, (time - recap_start) / max(.1, outro - recap_start)))
         part = max(0, bisect_right(starts, time) - 1)
         beat = int(plan[part][0] == "answer")
-        show_clip = bool(clip) and (time >= clip_start if contextual_clip else time < archive_duration)
+        show_clip = (bool(clip) and clip_start <= time < clip_start + len(clip) / FPS
+                     and (contextual_clip or time < archive_duration))
         archive_shot = show_clip or (photograph is not None and time < archive_duration)
         opacity = (ease_cubic((time - clip_start) / .45) if contextual_clip and show_clip
                    else ease_cubic((archive_duration - time) / .65) if archive_shot else 0)
@@ -625,7 +644,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             img, visual_context = discovery_shot(slot, time)
             transition = min(.24, (active_segment["end_time"] - active_segment["start_time"]) / 2)
             blend = ease_cubic((time - shot_starts[slot]) / transition)
-            if slot and blend < 1:
+            if slot and blend < 1 and visual_timeline[slot - 1]["beat_id"] != active_segment["beat_id"]:
                 first = math.ceil(shot_starts[slot] * FPS)
                 if transition_frames and transition_slot != slot:
                     transition_slot = slot
@@ -677,8 +696,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
                 img = place_visual(shot, native_size(0, 306), time)
         if archive_shot:
             if show_clip:
-                clip_duration = seconds - clip_start if contextual_clip else archive_duration
-                frame = min(len(clip) - 1, int((time - clip_start) * len(clip) / clip_duration))
+                frame = min(len(clip) - 1, int((time - clip_start) * FPS + 1e-7))
                 source = clip[frame]
             else:
                 source = photograph
@@ -687,6 +705,15 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             shot = camera_shot(source, size, time, archive_duration, zoom=.08)
             archive_canvas = place_visual(shot, native_size(0, 310), time, portrait=portrait)
             img = archive_canvas if opacity == 1 else Image.blend(img, archive_canvas, opacity)
+        if archive_counts is not None and show_clip and opacity >= .5 and time - clip_start < len(clip) / FPS:
+            archive_counts.append(time)
+        elif (active_segment and active_segment.get("rendered_as") == "video"
+              and index <= active_segment.get("last_moving_frame", -1)
+              and time < active_segment.get("source_end_time", float("inf"))
+              - active_segment.get("source_start_time", 0) + active_segment["start_time"]):
+            active_segment["actual_video_clip_sec"] = active_segment.get("actual_video_clip_sec", 0) + 1 / FPS
+            if archive_counts is not None:
+                archive_counts.append(time)
         draw = NativeOverlay(img)
         if not hindi:
             draw.rounded_rectangle((52, 124, 86 + badge_width, 173), radius=20, fill="#101A2B", outline=accent)
@@ -855,6 +882,11 @@ def plan_video_windows(storyboard, timeline, duration_for):
     """Assign non-overlapping video windows with max 2 uses per clip (non-consecutive) and max 1 use per photo."""
     planned = dict(storyboard)
     specs = {segment["beat_id"]: segment for segment in timeline}
+    spans = {}
+    for segment in timeline:
+        if "start_time" in segment and "end_time" in segment:
+            first, _ = spans.get(segment["beat_id"], (segment["start_time"], None))
+            spans[segment["beat_id"]] = (first, segment["end_time"])
     ordered_ids = list(dict.fromkeys(segment["beat_id"] for segment in timeline)) or sorted(planned)
     used_until, durations = {}, {}
     video_counts, last_video_pos = {}, {}
@@ -883,11 +915,12 @@ def plan_video_windows(storyboard, timeline, duration_for):
             planned.pop(key, None)
             continue
         start = used_until.get(path, 0)
-        end = min(start + 4, duration) if duration else start + 4
+        first, last = spans.get(key, (0, 4))
+        end = min(start + last - first, duration) if duration else start + last - first
         if end <= start:
             planned.pop(key, None)
             continue
-        planned[key] = dict(asset, window_start=start, window_end=end)
+        planned[key] = dict(asset, window_start=start, window_end=end, timeline_start=first)
         used_until[path] = end
         video_counts[path] = video_counts.get(path, 0) + 1
         last_video_pos[path] = beat_pos
@@ -904,14 +937,16 @@ def plan_video_windows(storyboard, timeline, duration_for):
             prev_pos = last_video_pos.get(path)
             if video_counts.get(path, 0) >= 2 or (prev_pos is not None and beat_pos - prev_pos < 3):
                 continue
-            if durations[path] <= 8 or used_until[path] + 4 > durations[path]:
+            first, last = spans.get(key, (0, 4))
+            window = last - first
+            if durations[path] <= 8 or used_until[path] + window > durations[path]:
                 continue
             match_text = set(keywords(asset.get("match_text", "") or specs.get(source_id, {}).get("search_query", "")))
             if not any(query and len(query & match_text) >= min(2, len(query)) for query in queries):
                 continue
             start = used_until[path]
-            planned[key] = dict(asset, window_start=start, window_end=start + 4)
-            used_until[path] += 4
+            planned[key] = dict(asset, window_start=start, window_end=start + window, timeline_start=first)
+            used_until[path] += window
             video_counts[path] = video_counts.get(path, 0) + 1
             last_video_pos[path] = beat_pos
             break
@@ -1134,9 +1169,12 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             return
         credited.add(key)
         visual_credits.append({"shot": shot, **{key: record.get(key, False)
-                                                for key in ("credit", "source", "synthetic", "automatic")}})
+                                                for key in ("credit", "source", "synthetic", "automatic")},
+                               **{key: record[key] for key in ("provider", "rights_status") if key in record}})
 
     failed_assets = set()
+
+    readers = {}
 
     @lru_cache(maxsize=2)
     def load_visual(beat_id):
@@ -1148,10 +1186,18 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 portrait = footage.is_portrait(ffmpeg, record["path"])
                 offset = record.get("window_start", 0)
                 duration = record.get("window_end", offset + 4) - offset
-                images = footage.decode_frames(ffmpeg, record["path"], 12, portrait=portrait, full_bleed=True,
-                                               offset=offset, duration=duration)
-                if not images:
-                    raise ValueError("Empty clip")
+                if len(readers) >= 2:
+                    readers.pop(next(iter(readers))).close()
+                reader = footage.ClipFrames(ffmpeg, record["path"], FPS, offset, duration)
+                try:
+                    if reader.frame_at(0) is None:
+                        raise ValueError("Empty clip")
+                except (OSError, ValueError):
+                    reader.close()
+                    raise
+                readers[beat_id] = reader
+                credit(record, f"beat-{beat_id}")
+                return dict(record, stream=reader, portrait=portrait)
             else:
                 with Image.open(record["path"]) as original:
                     images = [original.convert("RGB")]
@@ -1245,6 +1291,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
            "-pix_fmt", "yuv420p", "-threads:v", "4", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
            "-movflags", "+faststart", "-t", str(seconds), str(destination)]
     print(f"Encoding {seconds:g}s of video at {FPS} fps on CPU.", flush=True)
+    archive_counts = []
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, cwd=wav_path.parent) as process:
         try:
             images = frames(topic, beats, timings, seconds, archive_path, clip, diagram,
@@ -1252,7 +1299,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                             load_diagram=load_diagram, animate_flux=animate_flux, ffmpeg_overlays=True,
                             transition_frames=lambda outgoing, incoming, count, slot: xfade_frames(
                                 ffmpeg, outgoing, incoming, count, slot, wav_path.parent),
-                            icon=icon_mask, credit_icon=lambda: credit(icon, "fallback"))
+                            icon=icon_mask, credit_icon=lambda: credit(icon, "fallback"), archive_counts=archive_counts)
             milestones = {round(seconds * FPS * step / 4): step * 25 for step in (1, 2, 3)}
             for index, image in enumerate(images, 1):
                 process.stdin.write(image.tobytes())
@@ -1262,13 +1309,27 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             pass
         finally:
             process.stdin.close()
+            for reader in readers.values():
+                reader.close()
         if process.wait():
             raise ValueError("FFmpeg could not encode the Short.")
     if poster:
         subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-ss", "1",
                         "-i", str(destination), "-frames:v", "1", str(poster)], check=True)
     used_manim = bool(diagram or any(item.get("diagram_template") for item in visual_timeline))
+    explanation_start = next((start for (role, _, _), (start, _) in zip(plan, timings) if role == "answer"), 0)
+    explanation_end = timings[-1][1]
+    total_video = len(archive_counts) / FPS
+    explanation_video = sum(explanation_start <= time < explanation_end for time in archive_counts) / FPS
+    for item in visual_timeline:
+        item.pop("last_moving_frame", None)
+        if "actual_video_clip_sec" in item:
+            item["actual_video_clip_sec"] = round(item["actual_video_clip_sec"], 3)
     return {"diagram_renderer": "manim" if used_manim else "pillow", "caption_timing": caption_timing,
             "resolution": list(OUTPUT_SIZE), "fps": FPS, "audio": audio, "visual_credits": visual_credits,
-            "visual_timeline": visual_timeline,
+            "visual_timeline": visual_timeline, "actual_video_clip_sec": round(total_video, 3),
+            "actual_video_clip_pct": round(100 * total_video / seconds, 2),
+            "explanation_video_clip_sec": round(explanation_video, 3),
+            "explanation_video_clip_pct": round(100 * explanation_video /
+                                               max(1 / FPS, explanation_end - explanation_start), 2),
             **({"motion_overlays": [layer["path"].name for layer in layers]} if layers else {})}

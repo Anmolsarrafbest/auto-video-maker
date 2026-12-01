@@ -18,6 +18,79 @@ from PIL import Image
 
 
 class AutomationTests(unittest.TestCase):
+    def test_topic_repeat_matches_subject_and_claim(self):
+        self.assertEqual(shorts.find_topic_repeat("The Pantone Matching System Invention",
+                                                 ["The Pantone Color Matching System"]),
+                         "The Pantone Color Matching System")
+        self.assertIsNone(shorts.find_topic_repeat("How Cephalopods Change Colors",
+                                                  ["The Pantone Color Matching System"]))
+        self.assertEqual(shorts.find_topic_repeat(
+            {"title": "The Color Catalog", "subject_keywords": ["Pantone"],
+             "core_claim": "Pantone numbered ink colors to standardize printing."},
+            [{"title": "Why Every Printer Needed a Swatch", "subject_keywords": ["Pantone"],
+              "core_claim": "Pantone numbered ink colors to standardize printing."}]),
+             "Why Every Printer Needed a Swatch")
+
+    def test_unresolved_editorial_flags_hold_both_platforms(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as folder:
+            job = Path(folder)
+            shorts.save_json(job / "metadata.json", {"title": "Draft", "needs_review": True,
+                             "editorial_flags": ["Core claim needs supporting evidence.", "Rights need review."]})
+            with (
+                patch.object(shorts.analytics_store, "store_path", return_value=job / "performance.db"),
+                patch.object(shorts, "publish") as youtube_upload,
+                patch.object(instagram_publish, "publish_reels") as instagram_upload,
+            ):
+                result = instagram_publish.publish_batch([job], "both", raise_on_incomplete=False)[job]
+                self.assertEqual([item["status"] for item in result.values()], ["failed", "failed"])
+                self.assertTrue(all("Rights need review" in item["error"] for item in result.values()))
+                youtube_upload.assert_not_called()
+                instagram_upload.assert_not_called()
+
+    def test_partial_discovery_persists_youtube_and_retries_instagram_only(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as folder:
+            root = Path(folder)
+            summary = root / "summary.json"
+            history_path = root / "history.json"
+            history_writer = shorts.record_published_history
+            topic = {"id": "discovered-test", "title": "A test story"}
+
+            def fake_render(topic, provenance, seconds, job, **kwargs):
+                shorts.save_json(job / "metadata.json", {"topic_id": topic["id"], "title": topic["title"]})
+
+            def fake_youtube(job, *args, **kwargs):
+                shorts.save_json(job / "upload.json", {"video_id": "abcdefghijk", "visibility": "public"})
+
+            with (
+                patch.object(shorts, "new_output_batch", return_value=root),
+                patch.object(shorts, "discover_topic", return_value=topic),
+                patch.object(shorts, "render_job", side_effect=fake_render),
+                patch.object(shorts, "discovery_avoid_titles", return_value=[]),
+                patch.object(shorts, "record_published_history",
+                             side_effect=lambda job, **kw: history_writer(job, path=history_path, **kw)),
+                patch.object(shorts.analytics_store, "store_path", return_value=root / "performance.db"),
+                patch.object(shorts, "publish", side_effect=fake_youtube) as youtube_upload,
+                patch.object(instagram_publish, "publish_reels", side_effect=ValueError("Meta unavailable")) as reels,
+                patch("queue_publish.qa_gate", return_value={"passed": True, "errors": [], "warnings": []}),
+                patch("sys.argv", ["shorts.py", "discover-batch", "--count", "1", "--platform", "both",
+                                   "--no-auto-visuals", "--summary-file", str(summary)]),
+            ):
+                with self.assertRaisesRegex(ValueError, "YouTube 1/1, Instagram 0/1"):
+                    shorts.run_discover_batch(shorts.cli(), [], lambda: {})
+                job = next(root.glob("discovered-test-*"))
+                self.assertEqual(shorts.platform_receipt(job, "youtube")["platform_id"], "abcdefghijk")
+                self.assertEqual(shorts.platform_receipt(job, "instagram")["status"], "failed")
+                run = shorts.read_json(summary)
+                self.assertEqual(run["published"], 0)
+                self.assertIn("Instagram 0/1", notify.format_summary(run, status="failure"))
+                (job / "upload.json").unlink()
+                reels.side_effect = lambda jobs, day: shorts.save_json(
+                    jobs[0] / "instagram.json", {"media_id": "12345"})
+                result = instagram_publish.publish_batch([job], "both")[job]
+                self.assertEqual(result["instagram"]["status"], "published")
+                youtube_upload.assert_called_once()
+                self.assertEqual(reels.call_count, 2)
+
     def test_published_history_dedup_and_merge(self):
         with TemporaryDirectory(dir=shorts.ROOT) as directory:
             root = Path(directory)
