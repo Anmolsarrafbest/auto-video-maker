@@ -346,5 +346,38 @@
     "qa_warnings": [
       "Exported runtime 12s differs from the 20s target by more than 25%."
     ]
+  },
+  {
+    "date": "2026-12-01",
+    "title": "How Röntgen Discovered X-Rays #shorts #ScienceHistory #xray",
+    "topic_id": "discovered-how-r-ntgen-discovered-x-rays",
+    "youtube_url": "https://youtu.be/AIB0GYV5wMk",
+    "instagram_url": "https://www.instagram.com/reel/DgZod7ISJQe/",
+    "qa_warnings": [],
+    "performance_id": "76804a0d0a9f4cd2b13a76efae98709e",
+    "core_claim": "Six years later, those X-rays won the first Nobel Prize in Physics.",
+    "subject_keywords": [
+      "x-ray",
+      "cathode tube",
+      "skeleton"
+    ],
+    "video_id": "AIB0GYV5wMk",
+    "youtube_hashtags": [
+      "#shorts",
+      "#sciencehistory",
+      "#xray",
+      "#physics"
+    ],
+    "yt_published_at": "2026-12-01T09:13:50.239562+00:00",
+    "category": "Science History",
+    "published_at": "2026-12-01T09:13:50.239562+00:00",
+    "ig_media_id": "18124364899959946",
+    "ig_published_at": "2026-12-01T09:14:24.739734+00:00",
+    "instagram_hashtags": [
+      "#xray",
+      "#sciencehistory",
+      "#physics",
+      "#nobelprize"
+    ]
   }
 ]
