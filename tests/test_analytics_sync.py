@@ -4,10 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-import analytics_sync as sync
-import analytics_store as store
-import instagram_publish
-import shorts
+from src.analytics import analytics_store as store
+from src.analytics import analytics_sync as sync
+from src.pipeline import shorts
+from src.publishing import instagram_publish
 
 
 def reply(data=None, status=200):

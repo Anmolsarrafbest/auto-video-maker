@@ -8,14 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 import wave
 
-import shorts
-import analytics_store
-import audio_master
-
-import local_voices
-import rate_limiter
-import render
-import visuals
+from src.analytics import analytics_store
+from src.core import rate_limiter
+from src.media import audio_master, local_voices, render, visuals
+from src.pipeline import shorts
 
 
 class SourcingTests(unittest.TestCase):

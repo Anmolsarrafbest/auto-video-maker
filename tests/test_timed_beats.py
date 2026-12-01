@@ -4,15 +4,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
-import shorts
-import visuals
 from PIL import Image
-from audio_master import transition_cues
-from hindi_captions import ass_filter, build_word_timeline
-from render import frames, place_visual, plan_video_windows
-from queue_publish import inspect_draft
-from spark_job import parse_idea
-from storyboard import MAX_VISUAL_SECONDS, resolve_visual_timeline, validate_diagram, validate_visual_beats
+from src.core.paths import DATA_DIR
+from src.media import visuals
+from src.media.audio_master import transition_cues
+from src.media.hindi_captions import ass_filter, build_word_timeline
+from src.media.render import frames, place_visual, plan_video_windows
+from src.pipeline import shorts
+from src.pipeline.spark_job import parse_idea
+from src.pipeline.storyboard import MAX_VISUAL_SECONDS, resolve_visual_timeline, validate_diagram, validate_visual_beats
+from src.publishing.queue_publish import inspect_draft
 
 
 def visual_beat(index, anchor, query="blue light", kind="stock_video"):
@@ -30,7 +31,7 @@ class TimedBeatsTests(unittest.TestCase):
         stream = Mock()
         stream.frame_at.return_value = Image.new("RGB", (1080, 1920))
         played = []
-        with patch("render.FPS", 2):
+        with patch("src.media.render.FPS", 2):
             for frame in frames(topic, ["Watch light.", "Light bends."], [(0, 1), (1, 3.5)], 4,
                                 visual_timeline=timeline, storyboard=assets,
                                 load_visual=lambda key: dict(assets[key], stream=stream),
@@ -47,7 +48,7 @@ class TimedBeatsTests(unittest.TestCase):
                                        visual_beat(1, "Blue light"),
                                        visual_beat(2, "Blue light")],
                                       ["Watch closely.", text], 18)
-        with patch("hindi_captions.recognized_words", return_value=[]) as recognize:
+        with patch("src.media.hindi_captions.recognized_words", return_value=[]) as recognize:
             words, timing_source = build_word_timeline(Path("unused.wav"), "en", plan, timings)
         recognize.assert_called_once()
         self.assertEqual(timing_source, "estimated")
@@ -63,7 +64,7 @@ class TimedBeatsTests(unittest.TestCase):
         plan = [("hook", "Watch closely.", .14), ("answer", "Blue light scatters.", .25)]
         timings = [(0, 1), (1.2, 4)]
         detected = [("Blue", 1.7, 1.9), ("light", 1.96, 2.2), ("scatters", 2.4, 3)]
-        with patch("hindi_captions.recognized_words", return_value=detected):
+        with patch("src.media.hindi_captions.recognized_words", return_value=detected):
             words, timing_source = build_word_timeline(Path("unused.wav"), "en", plan, timings)
         self.assertEqual(timing_source, "whisper")
         topic = {"discovery": {"beats": [visual_beat(0, "Watch closely"), visual_beat(1, "Blue light")]}}
@@ -77,7 +78,7 @@ class TimedBeatsTests(unittest.TestCase):
                                   ["Blue light scatters."], 18)
 
     def test_legacy_spark_and_modern_payload(self):
-        old = shorts.read_json(shorts.ROOT / "spark-example.json")
+        old = shorts.read_json(DATA_DIR / "spark-example.json")
         topic, seconds = parse_idea(json.dumps(old))
         self.assertEqual(seconds, 18)
         self.assertEqual(len(topic["discovery"]["shots"]), 3)
@@ -182,7 +183,7 @@ class TimedBeatsTests(unittest.TestCase):
             {**visual_beat(2, "It also scatters", "light scatters"), "part": 0, "start_time": 4, "end_time": 6},
         ]
         photo = {"kind": "image", "images": [Image.new("RGB", (100, 100))], "portrait": False}
-        with patch("render.FPS", 1):
+        with patch("src.media.render.FPS", 1):
             images = list(frames(topic, beats, timings, 6, visual_timeline=timeline,
                                  storyboard={0: photo}, load_visual=lambda _: photo))
         self.assertEqual([item["rendered_as"] for item in timeline], ["image", "callout_card", "callout_card"])
@@ -194,7 +195,7 @@ class TimedBeatsTests(unittest.TestCase):
         plan = [("answer", "Blue light.", 0)]
         timings = [(1, 2)]
         detected = [("Blue", 1.05, 1.3), ("light", 1.55, 1.9)]
-        with patch("hindi_captions.recognized_words", return_value=detected):
+        with patch("src.media.hindi_captions.recognized_words", return_value=detected):
             lines, _ = build_word_timeline(Path("unused.wav"), "en", plan, timings)
         with TemporaryDirectory(dir=shorts.ROOT) as directory:
             scratch = Path(directory)
@@ -241,7 +242,7 @@ class TimedBeatsTests(unittest.TestCase):
         meta = {"target_duration_seconds": 30,
                 "visual_timeline": [{"beat_id": 2, "start_time": 1, "end_time": 6.2}]}
         report = "  Duration: 00:00:20.10, start: 0\n Summary:\n     I: -18.4 LUFS\n"
-        with patch("queue_publish.subprocess.run", return_value=Mock(stderr=report)):
+        with patch("src.publishing.queue_publish.subprocess.run", return_value=Mock(stderr=report)):
             qa = inspect_draft(Path("fixture.mp4"), meta)
         self.assertEqual(qa["duration_seconds"], 20.1)
         self.assertEqual(qa["integrated_lufs"], -18.4)
@@ -251,7 +252,7 @@ class TimedBeatsTests(unittest.TestCase):
         meta = {"target_duration_seconds": 20,
                 "visual_timeline": [{"beat_id": 4, "start_time": 2, "end_time": 7}]}
         report = "  Duration: 00:00:15.00, start: 0\n Summary:\n     I: -16.0 LUFS\n"
-        with patch("queue_publish.subprocess.run", return_value=Mock(stderr=report)):
+        with patch("src.publishing.queue_publish.subprocess.run", return_value=Mock(stderr=report)):
             self.assertEqual(inspect_draft(Path("fixture.mp4"), meta)["warnings"], [])
 
 

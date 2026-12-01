@@ -7,9 +7,17 @@ from pathlib import Path
 import re
 import sys
 
-import shorts
-import visuals
-from storyboard import validate_visual_beats, visual_beat_text
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import ensure_repo_paths
+
+ensure_repo_paths()
+
+from src.media import visuals
+from src.pipeline import shorts
+from src.pipeline.storyboard import validate_visual_beats, visual_beat_text
 
 
 
@@ -93,8 +101,7 @@ def claim_publication(topic_id):
 
 
 def publish(job, topic, destinations):
-    import instagram_publish as ig
-    import queue_publish
+    from src.publishing import instagram_publish as ig, queue_publish
 
     queue_publish.editorial_gate(job)
 

@@ -2,10 +2,9 @@
 
 import json
 import os
-from pathlib import Path
 import re
 
-ENV_FILE = Path(__file__).resolve().with_name(".env")
+from src.core.paths import ENV_FILE
 
 
 def secret(name):

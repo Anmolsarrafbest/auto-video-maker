@@ -3,15 +3,25 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import os
+from pathlib import Path
 import sys
 from urllib.parse import quote
 
-import shorts
-import youtube
-from render import spoken_plan
-from storyboard import CLIPS, episode
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import DATA_DIR, ensure_repo_paths
+
+ensure_repo_paths()
+
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
+
+from src.media.render import spoken_plan
+from src.pipeline import shorts
+from src.pipeline.storyboard import CLIPS, episode
+from src.publishing import youtube
 
 
 def matches_nearby(text, words):
@@ -24,7 +34,7 @@ def nasa(query, limit):
     words = set(shorts.cleaned(query).split())
     if not words:
         raise ValueError("Enter a NASA topic to search for.")
-    topics = shorts.read_json(shorts.ROOT / "topics.json")
+    topics = shorts.read_json(DATA_DIR / "topics.json")
     reviewed = [
         (topic, CLIPS[topic["id"]]) for topic in topics if topic["id"] in CLIPS
         and words <= set(shorts.cleaned(f'{topic["title"]} {CLIPS[topic["id"]]["label"]} '
@@ -127,7 +137,7 @@ def main():
         elif args.command == "youtube":
             watchlist(args.query, args.region, args.days, args.limit)
         else:
-            topic = next((t for t in shorts.read_json(shorts.ROOT / "topics.json") if t["id"] == args.topic), None)
+            topic = next((t for t in shorts.read_json(DATA_DIR / "topics.json") if t["id"] == args.topic), None)
             if topic is None:
                 raise ValueError("Unknown topic. Use an ID from topics.json.")
             brief(topic, args.wpm)

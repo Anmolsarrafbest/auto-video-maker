@@ -6,7 +6,7 @@ import hashlib
 import json
 from statistics import median
 
-from analytics_store import guidance_rows, normalize_category, store_path
+from src.analytics.analytics_store import guidance_rows, normalize_category, store_path
 
 MIN_SAMPLES = 3
 

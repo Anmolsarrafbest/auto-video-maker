@@ -8,8 +8,9 @@ import shutil
 import sys
 import wave
 
+from src.core.paths import CACHE_DIR
 
-MODEL_DIR = Path(__file__).resolve().parent / "assets-cache" / "whisper-tiny"
+MODEL_DIR = CACHE_DIR / "whisper-tiny"
 
 
 def topic_badge(topic):

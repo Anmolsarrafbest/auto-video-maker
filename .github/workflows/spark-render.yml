@@ -35,15 +35,15 @@ jobs:
         with:
           python-version: '3.12'
       - name: Validate the idea
-        run: python -m pip install -r requirements.txt "kokoro-onnx>=0.4.7,<1" && python spark_job.py --mode validate
+        run: python -m pip install -r requirements.txt "kokoro-onnx>=0.4.7,<1" && python -m src.pipeline.spark_job --mode validate
       - name: Prepare local voices and captions
         run: |
           if [ -n "$SHORTS_KOKORO_VOICE" ]; then
-            python shorts.py setup-kokoro
+            python -m src.pipeline.shorts setup-kokoro
           else
-            python shorts.py setup-voice
+            python -m src.pipeline.shorts setup-voice
           fi
-          python shorts.py setup-captions
+          python -m src.pipeline.shorts setup-captions
       - name: Render and optionally publish
         env:
           SPARK_MODE: ${{ (github.event.repository.private || vars.SPARK_PUBLIC_PUBLISH_ENABLED == 'true') && vars.SPARK_PUBLISH_MODE || 'draft' }}
@@ -60,7 +60,7 @@ jobs:
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
           POLLINATIONS_ZERO_COST_MODEL: ${{ vars.POLLINATIONS_ZERO_COST_MODEL }}
           GH_TOKEN: ${{ github.token }}
-        run: python spark_job.py --mode "$SPARK_MODE"
+        run: python -m src.pipeline.spark_job --mode "$SPARK_MODE"
       - name: Save preview
         if: ${{ (success() || failure()) && (github.event.repository.private || vars.SPARK_SAVE_PUBLIC_ARTIFACTS == 'true') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

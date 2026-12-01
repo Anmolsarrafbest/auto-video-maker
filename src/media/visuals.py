@@ -15,21 +15,26 @@ import time
 from urllib.parse import quote, urlparse
 from urllib.parse import unquote
 
-if __name__ == "__main__":
-    import shorts
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import CACHE_DIR, DATA_DIR, ROOT, ensure_repo_paths
+
+ensure_repo_paths()
 
 from PIL import Image, ImageOps
 from filelock import FileLock, Timeout
 import requests
 
-from local_secrets import cloudflare_credentials, flag, secret
-import rate_limiter
+from src.core import rate_limiter
+from src.core.local_secrets import cloudflare_credentials, flag, secret
 
-CACHE = Path(__file__).resolve().parent / "assets-cache" / "visuals"
+CACHE = CACHE_DIR / "visuals"
 FLUX_CACHE = CACHE.parent / "cf_3d"
 FLUX_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 FLUX_PER_VIDEO = 4
-PIXABAY_CACHE = Path(__file__).resolve().parent / "assets-cache" / "pixabay_search_cache"
+PIXABAY_CACHE = CACHE_DIR / "pixabay_search_cache"
 LIMIT = 40 * 1024 * 1024
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 COMMONS_HEADERS = {"User-Agent": "AutoVideoMaker/1.1 (https://github.com/Anmolsarrafbest/auto-video-maker)"}
@@ -852,7 +857,7 @@ def select_relevant_candidates(topic, beats_by_id, candidate_pools, *, requests_
 def load_broll_candidates(query="", subject_keywords=()):
     """Load unused local evergreen B-roll entries from broll_manifest.json if present."""
     manifest_path = next(
-        (p for p in (Path(__file__).resolve().parent / "broll_manifest.json", CACHE / "broll_manifest.json")
+        (p for p in (DATA_DIR / "broll_manifest.json", ROOT / "broll_manifest.json", CACHE / "broll_manifest.json")
          if p.is_file()),
         None,
     )
@@ -1182,10 +1187,10 @@ def cache_storyboard(topic, *, requests_sent=None):
 
 
 def main():
-    import shorts
+    from src.pipeline import shorts
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("topic", choices=[topic["id"] for topic in shorts.read_json(shorts.ROOT / "topics.json")])
+    parser.add_argument("topic", choices=[topic["id"] for topic in shorts.read_json(DATA_DIR / "topics.json")])
     parser.add_argument("query")
     parser.add_argument("--provider", choices=("nasa", "wikimedia", "internet_archive", "coverr",
                                                "pexels", "pixabay", "pollinations"))

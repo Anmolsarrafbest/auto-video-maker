@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 from PIL import Image
 
-import remotion_overlays as remotion
-import render
-import shorts
-from storyboard import validate_visual_beats
+from src.media import remotion_overlays as remotion
+from src.media import render
+from src.pipeline import shorts
+from src.pipeline.storyboard import validate_visual_beats
 
 
 HOOK = {"template": "HookTitle", "props": {"title": "Inside a cloud"}}

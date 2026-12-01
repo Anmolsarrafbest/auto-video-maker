@@ -97,11 +97,11 @@ jobs:
       - name: Prepare voices and captions
         run: |
           if [ -n "$SHORTS_KOKORO_VOICE" ]; then
-            python shorts.py setup-kokoro
+            python -m src.pipeline.shorts setup-kokoro
           else
-            python shorts.py setup-voice
+            python -m src.pipeline.shorts setup-voice
           fi
-          python shorts.py setup-captions
+          python -m src.pipeline.shorts setup-captions
       - name: Prepare verified music and effects
         run: |
           sudo apt-get update -qq
@@ -111,7 +111,7 @@ jobs:
             echo "::error::The installed SoundFont failed package verification."
             exit 1
           fi
-          python audio_master.py --soundfont /usr/share/sounds/sf2/FluidR3_GM.sf2
+          python -m src.media.audio_master --soundfont /usr/share/sounds/sf2/FluidR3_GM.sf2
       - name: Restore quota counters without private storage
         if: vars.PERFORMANCE_STATE_REPOSITORY == ''
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684
@@ -146,7 +146,7 @@ jobs:
           INSTAGRAM_PAGE_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_PAGE_ACCESS_TOKEN }}
           SPARK_INSTAGRAM_ACCOUNT_ID: ${{ secrets.SPARK_INSTAGRAM_ACCOUNT_ID || vars.SPARK_INSTAGRAM_ACCOUNT_ID }}
           SPARK_INSTAGRAM_USERNAME: ${{ secrets.SPARK_INSTAGRAM_USERNAME || vars.SPARK_INSTAGRAM_USERNAME }}
-        run: python analytics_sync.py
+        run: python -m src.analytics.analytics_sync
       - name: Generate discovery Shorts
         env:
           SHORTS_REQUIRE_AUDIO: 'true'
@@ -200,11 +200,11 @@ jobs:
             gh run download "$INPUT_RETRY_RUN_ID" --name discovered-shorts --dir output
             mapfile -t jobs < <(find output -type f -name short.mp4 -printf '%h\n' | sort)
             [ "${#jobs[@]}" -gt 0 ]
-            python shorts.py publish-both --platform "$PUBLISH_TARGET" --qa-gate "${jobs[@]##*/}"
+            python -m src.pipeline.shorts publish-both --platform "$PUBLISH_TARGET" --qa-gate "${jobs[@]##*/}"
             exit 0
           fi
           unset GH_TOKEN
-          python instagram_publish.py check-token || true
+          python -m src.publishing.instagram_publish check-token || true
           args=(discover-batch --count "$COUNT" --platform "$PUBLISH_TARGET" --delay-seconds "$DELAY_SECONDS" --qa-gate --summary-file state/run_summary.json)
           if [ "$COUNT" = "1" ] && [ -n "$SECONDS_ARG" ]; then
             args+=(--seconds "$SECONDS_ARG")
@@ -215,7 +215,7 @@ jobs:
           if [ "$INPUT_LOOP" = "true" ]; then
             args+=(--loop)
           fi
-          python shorts.py "${args[@]}"
+          python -m src.pipeline.shorts "${args[@]}"
       - name: Save quota counters without private storage
         if: ${{ !cancelled() && vars.PERFORMANCE_STATE_REPOSITORY == '' && hashFiles('state/quota_usage.json') != '' }}
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684
@@ -263,7 +263,7 @@ jobs:
           INSTAGRAM_PAGE_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_PAGE_ACCESS_TOKEN }}
           INSTAGRAM_TOKEN_EXPIRES_AT: ${{ secrets.INSTAGRAM_TOKEN_EXPIRES_AT || vars.INSTAGRAM_TOKEN_EXPIRES_AT }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python notify.py --status "${{ job.status }}" --summary state/run_summary.json --run-url "$GITHUB_RUN_URL"
+        run: python -m src.core.notify --status "${{ job.status }}" --summary state/run_summary.json --run-url "$GITHUB_RUN_URL"
       - name: Upload rendered drafts
         if: ${{ (success() || failure()) && (github.event.repository.private || vars.SPARK_SAVE_PUBLIC_ARTIFACTS == 'true') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

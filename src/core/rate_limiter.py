@@ -12,7 +12,9 @@ from zoneinfo import ZoneInfo
 from filelock import FileLock
 import requests
 
-STATE_DIR = Path(__file__).resolve().parent / "state"
+from src.core.paths import STATE_DIR as _DEFAULT_STATE_DIR
+
+STATE_DIR = _DEFAULT_STATE_DIR
 QUOTA_FILE = STATE_DIR / "quota_usage.json"
 QUOTA_LOCK = STATE_DIR / "quota_usage.lock"
 
@@ -37,7 +39,7 @@ def _today():
 def _load_state(today):
     data = None
     if os.environ.get("SHORTS_HOSTED_QUOTA") == "sqlite":
-        from analytics_store import open_store
+        from src.analytics.analytics_store import open_store
 
         with open_store() as db:
             db.execute("CREATE TABLE IF NOT EXISTS quota_state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
@@ -60,7 +62,7 @@ def _load_state(today):
 
 def _save_state(data):
     if os.environ.get("SHORTS_HOSTED_QUOTA") == "sqlite":
-        from analytics_store import open_store
+        from src.analytics.analytics_store import open_store
 
         with open_store() as db:
             db.execute("INSERT OR REPLACE INTO quota_state VALUES (1, ?)", (json.dumps(data),))

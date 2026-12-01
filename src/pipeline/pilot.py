@@ -2,18 +2,28 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
+import sys
 
-import shorts
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import DATA_DIR, ensure_repo_paths
+
+ensure_repo_paths()
+
+from src.pipeline import shorts
 
 PLAN = ("coral-animals", "saturn-rings", "rainbow-split", "moon-distance", "mars-sunset")
-PROGRESS = shorts.ROOT / "pilot-progress.json"
+PROGRESS = DATA_DIR / "pilot-progress.json"
 AUDIENCE = "public"
 
 
 def checkpoint(receipts, message):
     shorts.save_json(PROGRESS, receipts)
-    subprocess.run(["git", "add", "--", PROGRESS.name], cwd=shorts.ROOT, check=True)
+    subprocess.run(["git", "add", "--", str(PROGRESS.relative_to(shorts.ROOT))], cwd=shorts.ROOT, check=True)
     subprocess.run(["git", "commit", "-m", message], cwd=shorts.ROOT, check=True)
     subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=shorts.ROOT, check=True)
 
@@ -40,7 +50,7 @@ def run():
     shorts.OUTPUT.mkdir(exist_ok=True)
     shorts.STATE.mkdir(exist_ok=True)
     shorts.setup_voice()
-    topics = {topic["id"]: topic for topic in shorts.read_json(shorts.ROOT / "topics.json")}
+    topics = {topic["id"]: topic for topic in shorts.read_json(DATA_DIR / "topics.json")}
     trends = {region: shorts.fetch_trends(region) for region in ("IN", "US")}
     batch = shorts.new_output_batch()
     for topic_id in pending[:remaining]:

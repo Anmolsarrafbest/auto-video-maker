@@ -6,7 +6,9 @@ from pathlib import Path
 from PIL import Image, ImageOps
 import requests
 
-CACHE = Path(__file__).resolve().parent / "assets-cache"
+from src.core.paths import CACHE_DIR
+
+CACHE = CACHE_DIR
 MAX_BYTES = 12 * 1024 * 1024
 
 

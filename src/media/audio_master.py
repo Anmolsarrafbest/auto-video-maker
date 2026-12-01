@@ -12,9 +12,15 @@ import struct
 import sys
 import wave
 
-from local_secrets import secret
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
-CACHE = Path(__file__).resolve().parent / "assets-cache"
+from src.core.local_secrets import secret
+from src.core.paths import CACHE_DIR, ensure_repo_paths
+
+ensure_repo_paths()
+CACHE = CACHE_DIR
 PROGRAMS = {
     "ambient synth": (89, 81, 38), "felt piano": (0, 46, 32), "syncopated marimba": (12, 11, 32),
     "slow instrumental swell": (48, 10, 33), "orbital groove": (89, 4, 38),

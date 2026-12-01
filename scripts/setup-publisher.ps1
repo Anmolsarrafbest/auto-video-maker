@@ -19,25 +19,26 @@ $ErrorActionPreference = 'Stop'
 if ($Instagram -and $Queue) {
     throw 'Register the YouTube queue and Instagram as separate tasks.'
 }
+$RepoRoot = Split-Path -Parent $PSScriptRoot
 $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
-Push-Location -LiteralPath $PSScriptRoot
+Push-Location -LiteralPath $RepoRoot
 try {
     if ($Instagram) {
         $destination = @'
-import instagram_publish
-import shorts
-from local_secrets import secret
+from src.publishing import instagram_publish
+from src.pipeline import shorts
+from src.core.local_secrets import secret
 path = instagram_publish.CONFIG
 config = shorts.read_json(path) if path.is_file() else {}
 if not config.get("username") or not (secret("INSTAGRAM_PAGE_ACCESS_TOKEN") or config.get("token")):
-    raise SystemExit("Run instagram_publish.py connect before scheduling Reels.")
+    raise SystemExit("Run python -m src.publishing.instagram_publish connect before scheduling Reels.")
 print("@" + config["username"])
 '@ | & $python -
     } else {
         $channelId = @'
-import shorts
+from src.pipeline import shorts
 if not shorts.has_token(shorts.TOKEN):
-    raise SystemExit("Run shorts.py connect-youtube before scheduling uploads.")
+    raise SystemExit("Run python -m src.pipeline.shorts connect-youtube before scheduling uploads.")
 print(shorts.read_token(shorts.TOKEN)["channel"]["id"])
 '@ | & $python -
     }
@@ -48,8 +49,7 @@ print(shorts.read_token(shorts.TOKEN)["channel"]["id"])
 
 if ($Instagram) {
     $taskName = 'Auto Video Maker - Instagram Reels'
-    $script = Join-Path $PSScriptRoot 'instagram_publish.py'
-    $arguments = '"{0}" publish-next' -f $script
+    $arguments = '-m src.publishing.instagram_publish publish-next'
     $description = 'Publish one approved Instagram Reel'
 } else {
     if ($channelId -notmatch '^UC[A-Za-z0-9_-]{22}$') {
@@ -59,17 +59,15 @@ if ($Instagram) {
     $taskName = 'Auto Video Maker - YouTube Shorts'
     $description = "Publish up to $Count $Visibility YouTube Short(s)"
     if ($Queue) {
-        $script = Join-Path $PSScriptRoot 'queue_publish.py'
-        $arguments = '"{0}" publish --count {1} --visibility {2} --channel-id {3}' -f $script, $Count, $Visibility, $channelId
+        $arguments = '-m src.publishing.queue_publish publish --count {0} --visibility {1} --channel-id {2}' -f $Count, $Visibility, $channelId
     } else {
-        $script = Join-Path $PSScriptRoot 'shorts.py'
-        $arguments = '"{0}" daily --count {1} --seconds {2} --region {3} --upload {4} --channel-id {5}' -f $script, $Count, $Seconds, $Region, $Visibility, $channelId
+        $arguments = '-m src.pipeline.shorts daily --count {0} --seconds {1} --region {2} --upload {3} --channel-id {4}' -f $Count, $Seconds, $Region, $Visibility, $channelId
         if ($Offline) { $arguments += ' --offline' }
     }
 }
 $time = [datetime]::ParseExact($At, 'HH:mm', [Globalization.CultureInfo]::InvariantCulture)
 if ($PSCmdlet.ShouldProcess($destination, "$description daily at $At local PC time")) {
-    $action = New-ScheduledTaskAction -Execute $python -Argument $arguments -WorkingDirectory $PSScriptRoot
+    $action = New-ScheduledTaskAction -Execute $python -Argument $arguments -WorkingDirectory $RepoRoot
     $trigger = New-ScheduledTaskTrigger -Daily -At $time
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name

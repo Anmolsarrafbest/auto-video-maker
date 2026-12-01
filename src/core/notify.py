@@ -7,11 +7,19 @@ from pathlib import Path
 import re
 import sys
 
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import STATE_DIR, ensure_repo_paths
+
+ensure_repo_paths()
+
 import requests
 
-from local_secrets import secret
+from src.core.local_secrets import secret
 
-DEFAULT_SUMMARY = Path(__file__).resolve().parent / "state" / "run_summary.json"
+DEFAULT_SUMMARY = STATE_DIR / "run_summary.json"
 
 
 def _ascii_header(value):
@@ -238,7 +246,7 @@ def notify_run(*, status="unknown", summary=None, token_warnings=(), run_url="",
     collected_warnings = list(token_warnings)
     if not collected_warnings:
         try:
-            import instagram_publish
+            from src.publishing import instagram_publish
 
             warning = instagram_publish.check_token_expiry()
             if warning:

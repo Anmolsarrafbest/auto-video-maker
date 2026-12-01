@@ -15,38 +15,39 @@ import uuid
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-ROOT = Path(__file__).resolve().parent
-if (ROOT / ".deps").is_dir():
-    sys.path.insert(0, str(ROOT / ".deps"))
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import (DATA_DIR, OUTPUT_DIR, ROOT, SECRETS_DIR,
+                            STATE_DIR, VOICES_DIR, ensure_repo_paths)
+
+ensure_repo_paths()
 
 import requests
 from filelock import FileLock, Timeout
 from google.auth.exceptions import RefreshError
 
-import archives
-import analytics_engine
-import analytics_store
-import footage
-import rate_limiter
-import remotion_overlays
-import visuals
-from production import (ATTRIBUTION, DISCOVERY_TREATMENTS, VOICE_CREDITS, VOICE_SNAPSHOT,
-                        discovery_treatment, treatment, voice_credit)
-from render import OUTRO_SECONDS, encode, narration, spoken_plan
-from storyboard import (CLIPS, DIAGRAM_TEMPLATES, DISCOVERY_DURATIONS, DURATIONS, MAX_DURATION_SEC, MOTION_TEMPLATES,
-                        MIN_DURATION_SEC, VISUAL_TYPES, anchor_tokens, episode, find_anchor, flow_prompt,
-                        split_sparse_beats, validate_diagram, validate_motion_graphic, validate_visual_beats,
-                        visual_beat_text)
-from local_secrets import secret
-from youtube import has_token, read_json, read_token, save_json, sign_in, upload
+from src.analytics import analytics_engine, analytics_store
+from src.core import rate_limiter
+from src.core.local_secrets import secret
+from src.media import archives, footage, remotion_overlays, visuals
+from src.media.render import OUTRO_SECONDS, encode, narration, spoken_plan
+from src.pipeline.production import (ATTRIBUTION, DISCOVERY_TREATMENTS, VOICE_CREDITS, VOICE_SNAPSHOT,
+                                     discovery_treatment, treatment, voice_credit)
+from src.pipeline.storyboard import (CLIPS, DIAGRAM_TEMPLATES, DISCOVERY_DURATIONS, DURATIONS, MAX_DURATION_SEC,
+                                     MOTION_TEMPLATES, MIN_DURATION_SEC, VISUAL_TYPES, anchor_tokens, episode,
+                                     find_anchor, flow_prompt, split_sparse_beats, validate_diagram,
+                                     validate_motion_graphic, validate_visual_beats, visual_beat_text)
+from src.publishing.youtube import has_token, read_json, read_token, save_json, sign_in, upload
 
-OUTPUT = ROOT / "output"
-STATE = ROOT / "state"
+OUTPUT = OUTPUT_DIR
+STATE = STATE_DIR
 HISTORY_FILE = STATE / "published_history.json"
-VOICE_DIR = ROOT / "voices"
-TOKEN = ROOT / "secrets" / "youtube-token.json"
+VOICE_DIR = VOICES_DIR
+TOKEN = SECRETS_DIR / "youtube-token.json"
 PAUSED_LANGUAGES = {"hi"}
-CLIENT = ROOT / "secrets" / "youtube-client.json"
+CLIENT = SECRETS_DIR / "youtube-client.json"
 VOICE_BASE = f"https://huggingface.co/rhasspy/piper-voices/resolve/{VOICE_SNAPSHOT}/en"
 TOPIC_TAGS = {
     "Space": ("astronomy", "space facts", "#SpaceFacts"),
@@ -1082,7 +1083,7 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             **({"discovery": topic["discovery"]} if "discovery" in topic else {}),
             "made_for_kids": False, "synthetic_media": synthetic, "containsSyntheticMedia": synthetic,
         }
-        from queue_publish import inspect_draft
+        from src.publishing.queue_publish import inspect_draft
 
         draft_metadata["qa"] = inspect_draft(scratch / "short.mp4", draft_metadata)
         for warning in runtime_warnings:
@@ -1235,7 +1236,7 @@ def record_published_history(job, *, youtube_url="", instagram_url="", video_id=
 
 def filter_qa_jobs(job_paths):
     """Split jobs into QA-passing jobs and skipped (job, errors) pairs."""
-    from queue_publish import qa_gate
+    from src.publishing.queue_publish import qa_gate
 
     passed = []
     skipped = []
@@ -1258,18 +1259,18 @@ def publish(job, visibility, date, limit, allow_reviewed=False):
         return
     if meta.get("language") == "hi" and meta.get("production", {}).get("voice") != "Recorded Hindi narration":
         raise ValueError("Re-record and render this Hindi draft before publishing it.")
-    from queue_publish import editorial_gate
+    from src.publishing.queue_publish import editorial_gate
 
     editorial_gate(job, meta)
     if not has_token(TOKEN):
         raise ValueError("YouTube is disconnected. Follow the OAuth setup in README.md, then run "
-                         "python shorts.py connect-youtube --client \"PATH_TO_DOWNLOADED_JSON\".")
+                         "python -m src.pipeline.shorts connect-youtube --client \"PATH_TO_DOWNLOADED_JSON\".")
     occupied = sum(read_json(path)["attempt_date"] == date
                    for path in OUTPUT.rglob("upload.json") if path != upload_path)
     if occupied >= limit:
         raise ValueError(f"The daily upload limit of {limit} has been reached.")
     if not current and "tags" not in meta:
-        library = read_json(ROOT / "topics.json")
+        library = read_json(DATA_DIR / "topics.json")
         topic = next((item for item in library if item["id"] == meta["topic_id"]), None)
         if topic:
             defaults = youtube_metadata(topic)
@@ -1363,8 +1364,8 @@ def cli():
 def run_discover_batch(args, topics, current_trends):
     remotion_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
     """Run sequential discovery, QA gating, publishing, and inter-video pacing."""
-    import instagram_publish as instagram
-    from queue_publish import qa_gate
+    from src.publishing import instagram_publish as instagram
+    from src.publishing.queue_publish import qa_gate
 
     if args.seconds is not None and args.seconds not in DISCOVERY_DURATIONS:
         raise ValueError(f"Discovery targets must be between {MIN_DURATION_SEC} and {MAX_DURATION_SEC} seconds.")
@@ -1490,7 +1491,7 @@ def run_discover_batch(args, topics, current_trends):
 
 def run(args):
     if args.command == "publish-both":
-        import instagram_publish as instagram
+        from src.publishing import instagram_publish as instagram
 
         available = completed_jobs()
         selected = [find_job(name, available) for name in dict.fromkeys(args.jobs)]
@@ -1504,14 +1505,14 @@ def run(args):
             raise ValueError(f"QA skipped {len(skipped)} requested draft(s).")
         return
     if args.command == "setup-kokoro":
-        from local_voices import setup_kokoro
+        from src.media.local_voices import setup_kokoro
 
         setup_kokoro(VOICE_DIR / "kokoro")
         print("Kokoro assets cached for offline CPU narration.")
         return
     if args.command == "setup-captions":
         from huggingface_hub import snapshot_download
-        from hindi_captions import MODEL_DIR
+        from src.media.hindi_captions import MODEL_DIR
 
         snapshot_download("Systran/faster-whisper-tiny", local_dir=MODEL_DIR,
                           allow_patterns=["*.json", "model.bin", "vocabulary.txt"])
@@ -1525,7 +1526,7 @@ def run(args):
             print(footage.setup(topic_id))
         return
     if args.command == "setup-assets":
-        available = {topic["id"]: topic for topic in read_json(ROOT / "topics.json") if "archive" in topic}
+        available = {topic["id"]: topic for topic in read_json(DATA_DIR / "topics.json") if "archive" in topic}
         requested = args.topic or available
         failed = []
         for topic_id in requested:
@@ -1562,7 +1563,7 @@ def run(args):
         publish(job, args.visibility, today(args.timezone), args.daily_limit, args.reviewed)
         return
 
-    topics = [topic for topic in read_json(ROOT / "topics.json") if topic.get("language") not in PAUSED_LANGUAGES]
+    topics = [topic for topic in read_json(DATA_DIR / "topics.json") if topic.get("language") not in PAUSED_LANGUAGES]
     if not re.fullmatch(r"[A-Z]{2}", args.region):
         raise ValueError("Use a two-letter region code, such as IN or US.")
     used = {read_json(path / "metadata.json")["topic_id"] for path in completed_jobs()}
@@ -1624,7 +1625,7 @@ def run(args):
                 titles.insert(0, topic)
                 jobs.append(job)
             if args.publish_both:
-                import instagram_publish as instagram
+                from src.publishing import instagram_publish as instagram
 
                 instagram.publish_batch(jobs)
             return

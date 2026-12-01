@@ -10,10 +10,15 @@ import sys
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-import shorts
-from storyboard import DURATIONS, MAX_DURATION_SEC, MIN_DURATION_SEC
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
-PROGRESS = shorts.ROOT / "pilot-progress.json"
+from src.core.paths import DATA_DIR
+from src.pipeline import shorts
+from src.pipeline.storyboard import DURATIONS, MAX_DURATION_SEC, MIN_DURATION_SEC
+
+PROGRESS = DATA_DIR / "pilot-progress.json"
 PREFIX = "queue-"
 
 
@@ -153,7 +158,7 @@ def prepare(args, topics):
     batch = shorts.new_output_batch()
     for topic in selected:
         if getattr(args, "auto_visuals", False) and not args.offline:
-            import visuals
+            from src.media import visuals
             if ("archive" not in topic and topic["id"] not in shorts.CLIPS
                     and visuals.selected(topic["id"]) is None):
                 providers = [name for name in ("pexels", "pixabay", "nasa")
@@ -328,7 +333,7 @@ def main():
     shorts.OUTPUT.mkdir(exist_ok=True)
     try:
         with shorts.FileLock(shorts.STATE / "worker.lock", timeout=0):
-            topics = shorts.read_json(shorts.ROOT / "topics.json")
+            topics = shorts.read_json(DATA_DIR / "topics.json")
             if args.command == "prepare":
                 prepare(args, topics)
             elif args.command == "refresh":

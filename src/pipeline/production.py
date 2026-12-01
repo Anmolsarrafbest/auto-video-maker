@@ -2,7 +2,7 @@
 
 import random
 
-from local_secrets import secret
+from src.core.local_secrets import secret
 
 VOICE = "en_US-hifi_tts_92-medium"
 VOICE_SNAPSHOT = "5ec43b186ef915a195d3ddbcfd9916e76c503c3f"

@@ -8,12 +8,13 @@ from pathlib import Path
 import re
 import sqlite3
 
-from local_secrets import secret
+from src.core.local_secrets import secret
+from src.core.paths import STATE_DIR
 
 
 def store_path():
     configured = secret("PERFORMANCE_DB_PATH").strip()
-    return Path(configured) if configured else Path(__file__).resolve().parent / "state" / "performance.db"
+    return Path(configured) if configured else STATE_DIR / "performance.db"
 
 
 def normalize_category(value):

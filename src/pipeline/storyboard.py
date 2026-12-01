@@ -3,7 +3,7 @@
 import math
 import re
 
-from production import treatment
+from src.pipeline.production import treatment
 
 MIN_DURATION_SEC = 12
 MAX_DURATION_SEC = 85

@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 set "PYTHONIOENCODING=utf-8"
 set "PYTHONUTF8=1"
 
@@ -76,9 +76,9 @@ if defined USE_HQ set "USE_HQ=!USE_HQ: =!"
 if /i "%USE_HQ%"=="y" set "EXTRA_ARGS=!EXTRA_ARGS! --hq-script"
 
 echo.
-echo Running: %PY% shorts.py discover-batch --count %COUNT% --platform %PLATFORM% --delay-seconds %DELAY_SECONDS% --qa-gate!EXTRA_ARGS!
+echo Running: %PY% -m src.pipeline.shorts discover-batch --count %COUNT% --platform %PLATFORM% --delay-seconds %DELAY_SECONDS% --qa-gate!EXTRA_ARGS!
 echo.
-%PY% shorts.py discover-batch --count %COUNT% --platform %PLATFORM% --delay-seconds %DELAY_SECONDS% --qa-gate!EXTRA_ARGS!
+%PY% -m src.pipeline.shorts discover-batch --count %COUNT% --platform %PLATFORM% --delay-seconds %DELAY_SECONDS% --qa-gate!EXTRA_ARGS!
 set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.

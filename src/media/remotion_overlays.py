@@ -10,12 +10,12 @@ from tempfile import TemporaryDirectory
 
 from filelock import FileLock, Timeout
 
-from local_secrets import flag
-from storyboard import validate_motion_graphic
+from src.core.local_secrets import flag
+from src.core.paths import CACHE_DIR, REMOTION_DIR, ROOT
+from src.pipeline.storyboard import validate_motion_graphic
 
-ROOT = Path(__file__).resolve().parent
-PROJECT = ROOT / "remotion"
-CACHE = ROOT / "assets-cache" / "remotion"
+PROJECT = REMOTION_DIR
+CACHE = CACHE_DIR / "remotion"
 FPS = 30
 RENDER_TIMEOUT = 180
 

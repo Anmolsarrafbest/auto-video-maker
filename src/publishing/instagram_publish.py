@@ -3,15 +3,21 @@
 import argparse
 from datetime import datetime, timezone
 from getpass import getpass
+from pathlib import Path
 import re
 import sys
 import time
 
-import queue_publish
-import shorts
-from local_secrets import secret, store_secret
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
-CONFIG = shorts.ROOT / "secrets" / "instagram.json"
+from src.core.local_secrets import secret, store_secret
+from src.core.paths import SECRETS_DIR
+from src.pipeline import shorts
+from src.publishing import queue_publish
+
+CONFIG = SECRETS_DIR / "instagram.json"
 GRAPH = "https://graph.facebook.com/v27.0"
 UPLOAD = "https://rupload.facebook.com/ig-api-upload/v27.0"
 
@@ -135,7 +141,7 @@ def publish(session, config, job, record, day):
     if not instagram_url and config.get("username"):
         instagram_url = f"https://www.instagram.com/{config['username']}/"
     shorts.save_json(path, record)
-    from analytics_sync import hashtags
+    from src.analytics.analytics_sync import hashtags
 
     shorts.record_published_history(job, instagram_url=instagram_url, ig_media_id=result["id"],
                                     instagram_hashtags=hashtags(caption(job).splitlines()[-1]))

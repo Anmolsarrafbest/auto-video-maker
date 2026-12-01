@@ -16,20 +16,20 @@ import wave
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from hindi_captions import ass_filter, build_word_timeline, topic_badge
-from audio_master import master
-from local_secrets import secret
-from local_voices import windows_pcm
-from production import HINDI, INDIAN_ENGLISH, SCORES, treatment
-import remotion_overlays
-from storyboard import CLIPS, MIN_DURATION_SEC, episode, resolve_visual_timeline
-from visuals import keywords
-import footage
+from src.core.local_secrets import secret
+from src.core.paths import ASSETS_DIR
+from src.media import footage, remotion_overlays
+from src.media.audio_master import master
+from src.media.hindi_captions import ass_filter, build_word_timeline, topic_badge
+from src.media.local_voices import windows_pcm
+from src.media.visuals import keywords
+from src.pipeline.production import HINDI, INDIAN_ENGLISH, SCORES, treatment
+from src.pipeline.storyboard import CLIPS, MIN_DURATION_SEC, episode, resolve_visual_timeline
 
 WIDTH, HEIGHT = 720, 1280
 OUTPUT_SIZE = (1080, 1920)
 FPS = int(secret("SHORTS_FPS") or "30")
-OVERLAY_DIR = Path(__file__).resolve().parent / "assets" / "overlays"
+OVERLAY_DIR = ASSETS_DIR / "overlays"
 if FPS not in (30, 60):
     raise ValueError("SHORTS_FPS must be 30 or 60.")
 END_CARD = "Follow and subscribe"
@@ -815,7 +815,7 @@ def narration(beats, seconds, voice_path, destination, *, topic=None):
     def synthesize_plan():
         print(f'Preparing narration with {"Kokoro" if kokoro_voice else direction["voice"]}.', flush=True)
         if kokoro_voice:
-            from local_voices import kokoro_pcm, load_kokoro
+            from src.media.local_voices import kokoro_pcm, load_kokoro
 
             kokoro_dir = voice_path.parent / "kokoro"
             voice = load_kokoro(kokoro_dir)
@@ -1237,7 +1237,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     diagram, render_template = (), None
     if find_spec("manim") is not None:
         try:
-            from manim_diagrams import DIAGRAMS, render_diagram, render_template
+            from src.media.manim_diagrams import DIAGRAMS, render_diagram, render_template
 
             diagram_id = topic["id"].removeprefix("discovered-").removeprefix("spark-")
             if diagram_id in DIAGRAMS:

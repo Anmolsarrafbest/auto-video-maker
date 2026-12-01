@@ -34,11 +34,11 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python pilot.py
+          python -m src.pipeline.pilot
       - name: Stop the schedule after five receipts
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if python -c 'import json, pathlib, sys; p = pathlib.Path("pilot-progress.json"); sys.exit(not (p.exists() and sum(bool(x.get("video_id")) for x in json.loads(p.read_text()).values()) == 5))'; then
+          if python -c 'import json, pathlib, sys; p = pathlib.Path("data/pilot-progress.json"); sys.exit(not (p.exists() and sum(bool(x.get("video_id")) for x in json.loads(p.read_text()).values()) == 5))'; then
             gh workflow disable shorts-pilot.yml
           fi

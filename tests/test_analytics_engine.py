@@ -5,9 +5,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-import analytics_engine as engine
-import shorts
-import analytics_store as store
+from src.analytics import analytics_engine as engine
+from src.analytics import analytics_store as store
+from src.pipeline import shorts
 
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)

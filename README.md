@@ -9,9 +9,9 @@ engine and cache the model once:
 
 ```powershell
 python -m pip install "kokoro-onnx>=0.4.7,<1"
-python shorts.py setup-kokoro
+python -m src.pipeline.shorts setup-kokoro
 $env:SHORTS_KOKORO_VOICE = 'auto'
-python shorts.py generate --topic moon-distance --seconds 15 --offline
+python -m src.pipeline.shorts generate --topic moon-distance --seconds 15 --offline
 ```
 
 Set `SHORTS_KOKORO_VOICE=auto` in `.env` to use a rotating set of stock voices
@@ -34,9 +34,9 @@ multilingual Whisper tiny model once:
 
 ```powershell
 python -m pip install -r requirements.txt
-python shorts.py setup-voice
-python shorts.py setup-captions
-python shorts.py generate --topic venus-spin --seconds 12 --offline
+python -m src.pipeline.shorts setup-voice
+python -m src.pipeline.shorts setup-captions
+python -m src.pipeline.shorts generate --topic venus-spin --seconds 12 --offline
 ```
 
 `setup-captions` makes the initial download. Subsequent renders use the local
@@ -50,7 +50,7 @@ libx264.
 
 - Put CC0 or royalty-free MP3/WAV tracks you have permission to publish in
   `assets-cache/music/<soundtrack>/`, using the soundtrack names in
-  `production.py` such as `ambient synth` and `felt piano`. Keep license and
+  `src/pipeline/production.py` such as `ambient synth` and `felt piano`. Keep license and
   attribution records for the tracks you use.
 - If the music cache is empty, the renderer generates a MIDI arrangement with
   a drum groove, syncopated bass, and subtle stereo echo, then
@@ -72,9 +72,9 @@ Cached catalogue media takes priority. To use another asset, search, review
 its relevance and license, then run the same command with `--use ID`:
 
 ```powershell
-python visuals.py venus-spin "Venus atmosphere" --provider nasa
-python visuals.py venus-spin "Venus atmosphere" --provider nasa --use REVIEWED_ID
-python visuals.py venus-spin "Venus atmosphere" --auto
+python -m src.media.visuals venus-spin "Venus atmosphere" --provider nasa
+python -m src.media.visuals venus-spin "Venus atmosphere" --provider nasa --use REVIEWED_ID
+python -m src.media.visuals venus-spin "Venus atmosphere" --auto
 ```
 
 NASA, Wikimedia Commons, and Internet Archive require no key. Pixabay uses
@@ -96,8 +96,8 @@ They put the results and credits in
 `assets-cache/visuals/<topic_id>.json`. A matching Iconify SVG can appear on
 fallback cards. Pass `--no-auto-visuals` to use cached assets only. Standard
 topic generation stays offline with `--offline`. To render an existing Spark
-idea offline, use `python spark_job.py --mode draft --offline --input spark-example.json`.
-An explicit `shorts.py generate --discover --offline` still calls Gemini for
+idea offline, use `python -m src.pipeline.spark_job --mode draft --offline --input data/spark-example.json`.
+An explicit `python -m src.pipeline.shorts generate --discover --offline` still calls Gemini for
 the script and skips trends and visual searches.
 
 For optional FLUX studio illustrations, use a Cloudflare Workers Free
@@ -115,8 +115,8 @@ upload metadata.
 
 To preview Remotion graphics locally, install Node and run
 `npm ci --prefix remotion` once. Then generate a local draft with
-`python shorts.py generate --topic venus-spin --seconds 12 --offline --enable-remotion`.
-For a discovery draft use `python shorts.py generate --discover --count 1 --enable-remotion`.
+`python -m src.pipeline.shorts generate --topic venus-spin --seconds 12 --offline --enable-remotion`.
+For a discovery draft use `python -m src.pipeline.shorts generate --discover --count 1 --enable-remotion`.
 The editor can request up to two transparent graphics, using a rolling stat,
 a two-bar comparison, or an opening title. Remotion stays off unless the CLI
 flag is present or `ENABLE_REMOTION=true` is set in `.env`. GitHub discovery
@@ -156,7 +156,7 @@ options. Generated images are credited and flagged as synthetic in metadata.
 
 To discover a new Short with Gemini across general history, science, arts,
 sports, and other subjects, run
-`python shorts.py generate --discover --seconds 15`. This uses the configured
+`python -m src.pipeline.shorts generate --discover --seconds 15`. This uses the configured
 Gemini key and recent trend titles from India and the US, avoids previous
 titles, and writes a dialogue script and timed Flow prompt. The local
 renderer uses Kokoro or Piper and animated graphics. Review the draft and
@@ -168,7 +168,7 @@ Use `--seconds 30` through `--seconds 45` to request a longer single discovery
 draft with five to eight visual beats. The resolved segments in `metadata.json`
 share word timings with the captions and last at most 4.5 seconds each.
 
-For five discovery drafts, run `python shorts.py generate --discover --count 5`.
+For five discovery drafts, run `python -m src.pipeline.shorts generate --discover --count 5`.
 The app chooses five distinct lengths from 15 to 25 seconds before requesting
 the scripts and includes earlier batch titles in its duplicate check.
 Gemini acts as the scriptwriter and excludes politics and religion.
@@ -177,11 +177,11 @@ To generate five new drafts and publish them publicly to the connected
 YouTube channel and Instagram Creator account in one local run:
 
 ```powershell
-python shorts.py generate --discover --count 5 --publish-both
+python -m src.pipeline.shorts generate --discover --count 5 --publish-both
 ```
 
 Leave off `--publish-both` to review drafts first. Publish or resume exact
-drafts later with `python shorts.py publish-both JOB_FOLDER [JOB_FOLDER ...]`.
+drafts later with `python -m src.pipeline.shorts publish-both JOB_FOLDER [JOB_FOLDER ...]`.
 Use `--platform youtube` or `--platform instagram` to retry only one
 destination. If Meta returns code 190, reconnect with a fresh Page token.
 The Instagram caption uses up to five distinct hashtags, including a relevant
@@ -195,7 +195,7 @@ The `spark-render.yml` workflow accepts one idea per GitHub Actions dispatch.
 After the workflow is on `main`, callers send an authenticated
 `POST /repos/Anmolsarrafbest/auto-video-maker/actions/workflows/spark-render.yml/dispatches`
 to `api.github.com`. Use `{"ref":"main","inputs":{"idea_json":"<serialized idea>"}}`.
-See [spark-example.json](spark-example.json) for the inner JSON. The endpoint
+See [data/spark-example.json](data/spark-example.json) for the inner JSON. The endpoint
 requires a repository-scoped fine-grained token with **Actions: write**.
 Keep that token in the caller's credential store.
 
@@ -206,7 +206,7 @@ from the narration in order, a `visual_type` of `archival`, `stock_video`,
 `diagram`, or `callout_card`, a 2–4 word `search_query`, and optional
 `callout_stat`. The array needs five to eight beats for 30–45 second targets.
 An optional `icon_query` takes one or two words. The existing three-shot payload
-in `spark-example.json` remains valid. Optional `media_url` and `media_relevance`
+in `data/spark-example.json` remains valid. Optional `media_url` and `media_relevance`
 can identify an exact Commons photo or clip for the archive beat.
 
 For a Manim insert, set `visual_type` to `diagram` and supply a `diagram`
@@ -245,8 +245,8 @@ the render uses narration audio. Credentials stay in Actions secrets.
   a public source release unless you intend to resume its fixed upload plan.
 
 ```powershell
-python spark_job.py --mode validate --input spark-example.json
-$request = @{ ref = 'main'; inputs = @{ idea_json = (Get-Content .\spark-example.json -Raw) } } |
+python -m src.pipeline.spark_job --mode validate --input data/spark-example.json
+$request = @{ ref = 'main'; inputs = @{ idea_json = (Get-Content .\data\spark-example.json -Raw) } } |
     ConvertTo-Json -Depth 4 -Compress
 $request | gh api --method POST repos/Anmolsarrafbest/auto-video-maker/actions/workflows/spark-render.yml/dispatches --input -
 ```
@@ -292,43 +292,43 @@ From this folder in PowerShell, using Python 3.11 or newer on 64-bit Windows:
 
 ```powershell
 python -m pip install --target .deps -r requirements.txt
-python shorts.py setup-voice
-python shorts.py generate --topic venus-spin --seconds 12 --offline
+python -m src.pipeline.shorts setup-voice
+python -m src.pipeline.shorts generate --topic venus-spin --seconds 12 --offline
 ```
 
 The first two commands download open-source dependencies and three English Piper voice models, including Scottish and U.S. English narrators. The Python package supplies FFmpeg. `setup-voice` saves each pinned model card, and video descriptions credit the voice used.
 
 Topics can use `en-IN` with the installed Windows English (India) voice Microsoft Heera. Hindi production is paused. The recorded-narration and Devanagari caption support is retained for later.
 
-Run `python shorts.py setup-footage` to cache the reviewed lunar and Mars assets. The Moon episode uses a credited NASA SVS turntable followed by an original 3D-projected diagram. The Mars episode opens with an edited camera sequence from Curiosity, followed by an original explanation. The storyboard export includes shot timing, framing, narration timing, and factual constraints for Flow. The renderer can run offline after asset setup.
+Run `python -m src.pipeline.shorts setup-footage` to cache the reviewed lunar and Mars assets. The Moon episode uses a credited NASA SVS turntable followed by an original 3D-projected diagram. The Mars episode opens with an edited camera sequence from Curiosity, followed by an original explanation. The storyboard export includes shot timing, framing, narration timing, and factual constraints for Flow. The renderer can run offline after asset setup.
 
 ### Free research before rendering
 
 ```powershell
-python research.py brief mars-sunset
-python research.py nasa "Mars sunset" --limit 5
-python research.py youtube "Mars blue sunset" --region IN --days 90
-python shorts.py generate --offline --topic mars-sunset
+python -m src.pipeline.research brief mars-sunset
+python -m src.pipeline.research nasa "Mars sunset" --limit 5
+python -m src.pipeline.research youtube "Mars blue sunset" --region IN --days 90
+python -m src.pipeline.shorts generate --offline --topic mars-sunset
 ```
 
 The brief estimates pacing from the script. NASA search lists candidate archive pages without a key. Review each asset's credit and terms before adding it to the renderer's footage catalogue. YouTube search uses the existing Google sign-in or an optional `YOUTUBE_API_KEY` and displays public titles, dates, and view counts without downloading creator footage. The results are short-duration matches and can include regular videos. US and India can be queried separately. No paid research service is required.
 
-History topics can use an archival photograph from a catalogue entry in `topics.json`. The entry records the real image, its archive page, its credit, and its caption. Download the verified files once, then the renderer can use the cache offline:
+History topics can use an archival photograph from a catalogue entry in `data/topics.json`. The entry records the real image, its archive page, its credit, and its caption. Download the verified files once, then the renderer can use the cache offline:
 
 ```powershell
-python shorts.py setup-assets --topic katherine-johnson --topic wright-first-flight
+python -m src.pipeline.shorts setup-assets --topic katherine-johnson --topic wright-first-flight
 ```
 
-Run `python shorts.py setup-assets` to try all the listed archives. If a source is unavailable, the video uses its original diagram and leaves the image credit out. When footage is available, the opening photo is identified on screen, followed by the original explanatory animation. Check usage terms before adding a new archive entry.
+Run `python -m src.pipeline.shorts setup-assets` to try all the listed archives. If a source is unavailable, the video uses its original diagram and leaves the image credit out. When footage is available, the opening photo is identified on screen, followed by the original explanatory animation. Check usage terms before adding a new archive entry.
 
 Open the printed `short.mp4` path. The same folder contains `preview.png`, `metadata.json`, and `flow-prompt.txt`. The Flow prompt is optional and can be pasted into Google Flow manually.
 
 ```powershell
-python shorts.py generate --seconds 15 --region IN
-python shorts.py daily --count 2 --seconds 12 --region IN
+python -m src.pipeline.shorts generate --seconds 15 --region IN
+python -m src.pipeline.shorts daily --count 2 --seconds 12 --region IN
 ```
 
-`generate` tries Google Trends and renders one draft. `daily` creates dated slots in India time by default. Re-running it on the same date reuses the existing slots. The worker only picks exact matches from its sourced science, space, and ocean topic library. Without an eligible match, it picks an unused evergreen topic. Add fresh entries to [topics.json](topics.json) when the library runs out. Each entry needs a unique ID, factual source, two short narration beats, two labels, and one of the existing scene names. Political and religious topics should stay outside the library.
+`generate` tries Google Trends and renders one draft. `daily` creates dated slots in India time by default. Re-running it on the same date reuses the existing slots. The worker only picks exact matches from its sourced science, space, and ocean topic library. Without an eligible match, it picks an unused evergreen topic. Add fresh entries to [data/topics.json](data/topics.json) when the library runs out. Each entry needs a unique ID, factual source, two short narration beats, two labels, and one of the existing scene names. Political and religious topics should stay outside the library.
 
 ## Optional Gemini drafts
 
@@ -337,13 +337,13 @@ Use this only if you have a separate Gemini API key from a project on the free t
 Set `GEMINI_FREE_API_KEY` in your shell or save it in the ignored project `.env` file:
 
 ```powershell
-python -c "from getpass import getpass; from local_secrets import store_secret; store_secret('GEMINI_FREE_API_KEY', getpass('Gemini API key: ').strip())"
+python -c "from getpass import getpass; from src.core.local_secrets import store_secret; store_secret('GEMINI_FREE_API_KEY', getpass('Gemini API key: ').strip())"
 ```
 
 Then run:
 
 ```powershell
-python shorts.py generate --topic saturn-rings --seconds 15 --gemini
+python -m src.pipeline.shorts generate --topic saturn-rings --seconds 15 --gemini
 ```
 
 Gemini rewrites the narration using the sourced fact supplied by the app. Review the result before upload. Daily jobs use the curated scripts and need no Gemini key. [Gemini API pricing](https://aistudio.google.com/docs/pricing#gemini-3.5-flash-lite)
@@ -352,11 +352,11 @@ Gemini rewrites the narration using the sourced fact supplied by the app. Review
 
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable **YouTube Data API v3**. This uses an API project for authentication, with no Cloud Run deployment, VM, paid model, or billing setup needed for this app.
 2. Configure the OAuth consent screen. For external Testing, add the Google account that owns the channel as a test user. Create a **Desktop app** OAuth client and download its JSON.
-3. Run `python shorts.py connect-youtube --client "C:\path\to\downloaded-client.json"` with the actual downloaded file path, and sign in to the intended channel. You can also save the file as `secrets/youtube-client.json` and omit `--client`. Copy the channel ID shown in the terminal. Tokens stay in `secrets/`.
+3. Run `python -m src.pipeline.shorts connect-youtube --client "C:\path\to\downloaded-client.json"` with the actual downloaded file path, and sign in to the intended channel. You can also save the file as `secrets/youtube-client.json` and omit `--client`. Copy the channel ID shown in the terminal. Tokens stay in `secrets/`.
 4. Review the draft and its metadata, including the audience and synthetic content settings. Use the printed output folder name in the example below.
 
 ```powershell
-python shorts.py upload 'venus-spin-REPLACE_WITH_ACTUAL_SUFFIX' --visibility private
+python -m src.pipeline.shorts upload 'venus-spin-REPLACE_WITH_ACTUAL_SUFFIX' --visibility private
 ```
 
 For a Gemini draft, add `--reviewed` after checking its facts and narration. Uploads default to private. If an upload is interrupted, rerun with the same job, visibility, and metadata. The app saves the resumable session and then the YouTube video ID. If a session expires, check YouTube Studio before clearing the local record. A private test job stays associated with that upload. You can change its visibility directly in Studio.
@@ -370,8 +370,8 @@ Each upload includes a question headline, a short explanation, a source link, an
 After connecting the channel, register the daily Windows task from PowerShell. The first example uses private visibility. After verifying a private upload in YouTube Studio, run the second command to switch the schedule to public:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-publisher.ps1 -At 18:30 -Count 1 -Seconds 15
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-publisher.ps1 -At 18:30 -Count 1 -Seconds 15 -Visibility public
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-publisher.ps1 -At 18:30 -Count 1 -Seconds 15
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-publisher.ps1 -At 18:30 -Count 1 -Seconds 15 -Visibility public
 ```
 
 The second registration replaces the first schedule. The PC needs to be on with your Windows user signed in. Use `-Count 2` to upload two videos in the same daily run. Use `-WhatIf` to preview the schedule, or disable **Auto Video Maker - YouTube Shorts** in Task Scheduler to pause future runs. If you already ran today's slots privately, the public schedule applies to new slots. You can change a private video's visibility directly in YouTube Studio.
@@ -379,7 +379,7 @@ The second registration replaces the first schedule. The PC needs to be on with 
 To run the daily publisher manually:
 
 ```powershell
-python shorts.py daily --count 1 --seconds 12 --upload public --channel-id 'UC_REPLACE_WITH_YOUR_CHANNEL_ID'
+python -m src.pipeline.shorts daily --count 1 --seconds 12 --upload public --channel-id 'UC_REPLACE_WITH_YOUR_CHANNEL_ID'
 ```
 
 Use `--count 2` for two slots per run. Keep `--upload private` for continued private testing or omit `--upload` for local drafts. Review the applicable defaults in each draft’s `metadata.json`. The standard renderer produces stylized illustrations for a general audience.
@@ -393,23 +393,23 @@ The project is local. Credentials, generated videos, voice files, and upload rec
 Run the queue on your Windows PC. It uses local Piper narration, audio, illustrations, and FFmpeg. GitHub stores the code. The hosted pilot is paused. To resume its remaining topics locally, prepare them for review:
 
 ```powershell
-python queue_publish.py prepare --topic rainbow-split --topic moon-distance --topic mars-sunset
-python queue_publish.py status
+python -m src.publishing.queue_publish prepare --topic rainbow-split --topic moon-distance --topic mars-sunset
+python -m src.publishing.queue_publish status
 ```
 
-Use `python queue_publish.py prepare --count 4` to prepare a mixed batch of unused topics. Preview each MP4 in `output/` and confirm its factual claim, source, and visuals. Approve individual drafts after checking them. Editing the video or metadata clears the effective approval until you approve again.
+Use `python -m src.publishing.queue_publish prepare --count 4` to prepare a mixed batch of unused topics. Preview each MP4 in `output/` and confirm its factual claim, source, and visuals. Approve individual drafts after checking them. Editing the video or metadata clears the effective approval until you approve again.
 
-To update older unpublished drafts after installing the voice set, run `python queue_publish.py refresh`. Older media and any prior approvals are saved in `state/previous-renders/`. Review the new version as its own draft. At review time, check that the explanation or demonstration teaches something distinct. A change of voice, music, or colors alone is not an editorial reason to publish.
+To update older unpublished drafts after installing the voice set, run `python -m src.publishing.queue_publish refresh`. Older media and any prior approvals are saved in `state/previous-renders/`. Review the new version as its own draft. At review time, check that the explanation or demonstration teaches something distinct. A change of voice, music, or colors alone is not an editorial reason to publish.
 
 ```powershell
-python queue_publish.py approve queue-katherine-johnson
-python queue_publish.py publish --count 1 --visibility public --channel-id 'YOUR_CONNECTED_CHANNEL_ID'
+python -m src.publishing.queue_publish approve queue-katherine-johnson
+python -m src.publishing.queue_publish publish --count 1 --visibility public --channel-id 'YOUR_CONNECTED_CHANNEL_ID'
 ```
 
 For daily uploads from the approved queue, use the Windows scheduler installer with `-Queue`. The PC needs to be on and signed in. The scheduler skips drafts that still need review.
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-publisher.ps1 -Queue -At 18:30 -Count 1 -Visibility public
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-publisher.ps1 -Queue -At 18:30 -Count 1 -Visibility public
 ```
 
 Start with at most one approved public Short a day. Skip days when a draft needs more work. After 10–15 releases, compare their viewer retention and decide which topics and formats merit more episodes. Keep this on your PC while the budget is zero. Archive credits, sensible pacing, and editorial review reduce risk, but there is no guaranteed strike-free cadence. [YouTube spam policy](https://support.google.com/youtube/answer/2801973)
@@ -417,19 +417,19 @@ Start with at most one approved public Short a day. Skip days when a draft needs
 Record YouTube Studio metrics at the same age after upload so you can compare formats in `status`. Use your actual numbers:
 
 ```powershell
-python queue_publish.py metrics queue-katherine-johnson --age-hours 48 --stayed 55 --average 81 --engaged 120
+python -m src.publishing.queue_publish metrics queue-katherine-johnson --age-hours 48 --stayed 55 --average 81 --engaged 120
 ```
 
 ### Performance feedback
 
-Run `python analytics_sync.py` to collect metrics for up to 60 days of tracked
+Run `python -m src.analytics.analytics_sync` to collect metrics for up to 60 days of tracked
 posts. The SQLite database lives in ignored `state/performance.db`. It stores
 video metadata, platform receipts, dated observations, and sync attempts.
 Failed requests leave earlier observations intact. YouTube observations expire
 after 30 days unless collected again from the API.
 
 1. Enable **YouTube Analytics API** in the Google Cloud project used for
-   YouTube OAuth. Run `python shorts.py connect-youtube` and consent to the
+   YouTube OAuth. Run `python -m src.pipeline.shorts connect-youtube` and consent to the
    additional read-only analytics scope. Replace the GitHub Actions secret
    `YOUTUBE_TOKEN_JSON` with the updated local value. Existing tokens still
    support uploads and basic statistics. Instagram reports require
@@ -444,7 +444,7 @@ after 30 days unless collected again from the API.
    repository's visibility, uploads a replacement SQLite backup, then removes
    older backups. Without these settings, Actions uses temporary runner state.
 3. For a partial upload, retry the original draft with
-   `python shorts.py publish-both JOB_FOLDER --qa-gate`. On GitHub Actions, use
+   `python -m src.pipeline.shorts publish-both JOB_FOLDER --qa-gate`. On GitHub Actions, use
    the original run's ID in `retry_run_id` while its `discovered-shorts`
    artifact is available and private state is configured. Confirm any pending
    upload with a missing original receipt in the platform dashboard before
@@ -467,8 +467,8 @@ Check the evidence and every visual's usage terms, then approve the existing
 draft before retrying it.
 
 ```powershell
-python queue_publish.py approve JOB_FOLDER
-python shorts.py publish-both JOB_FOLDER --qa-gate
+python -m src.publishing.queue_publish approve JOB_FOLDER
+python -m src.pipeline.shorts publish-both JOB_FOLDER --qa-gate
 ```
 
 The discovery workflow installs FluidSynth and the verified FluidR3 GM
@@ -486,25 +486,25 @@ For strict zero GitHub runner spend, keep the cloud workflow disabled. If you la
 
 The private GitHub repository's **Five-Short cloud pilot** workflow tests the uploader on a hosted Linux runner. It is specific to the Skill_issue channel and uses the repository Actions secret `YOUTUBE_TOKEN_JSON`. The Git history contains only pilot topic IDs, dates, and public video IDs. Keep the secret out of source control.
 
-When enabled, the pilot can run on demand or around 6:37 p.m. India time, uploads at most two public Shorts per India calendar day, and disables itself after five. See `pilot-progress.json` for completed uploads. A reservation with no video ID stops further uploads until the channel owner checks YouTube Studio and reconciles the record. This protects against a second upload after a runner interruption. Finish the outstanding topics through either the local queue or the hosted pilot, since they use separate upload records.
+When enabled, the pilot can run on demand or around 6:37 p.m. India time, uploads at most two public Shorts per India calendar day, and disables itself after five. See `data/pilot-progress.json` for completed uploads. A reservation with no video ID stops further uploads until the channel owner checks YouTube Studio and reconciles the record. This protects against a second upload after a runner interruption. Finish the outstanding topics through either the local queue or the hosted pilot, since they use separate upload records.
 
 ## Prepare Instagram Reels
 
 The local publisher uses **Instagram API with Facebook Login** so it can send local MP4 files directly. Create an Instagram profile, switch it to a **professional Creator** account, and link it to a free Facebook Page you manage. Create a Meta developer app with the Instagram API with Facebook Login publishing use case. Use a Page access token for the linked Page and the numeric Instagram professional account ID returned by `instagram_business_account`. Follow Meta’s current steps and permission requirements for the app mode you use. [Meta setup](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-facebook-login/get-started) · [Meta Reels publishing](https://developers.facebook.com/documentation/instagram-platform/content-publishing)
 
 ```powershell
-python instagram_publish.py preview queue-katherine-johnson
-python instagram_publish.py connect --account-id YOUR_NUMERIC_ID --username YOUR_PROFILE_NAME
-python instagram_publish.py approve queue-katherine-johnson
-python instagram_publish.py publish-next
+python -m src.publishing.instagram_publish preview queue-katherine-johnson
+python -m src.publishing.instagram_publish connect --account-id YOUR_NUMERIC_ID --username YOUR_PROFILE_NAME
+python -m src.publishing.instagram_publish approve queue-katherine-johnson
+python -m src.publishing.instagram_publish publish-next
 ```
 
-Enter the Page token at the hidden prompt. It is saved as `INSTAGRAM_PAGE_ACCESS_TOKEN` in the ignored project `.env` file. The Instagram account ID and username are stored in `secrets/instagram.json`. YouTube OAuth sign-in saves the channel and credentials as `YOUTUBE_TOKEN_JSON` in `.env`. Review the video in the local queue first, then approve it explicitly for Instagram. `publish-next` can publish one approved Reel per India calendar day. It publishes immediately when Meta finishes processing. Start with one manual test, then use Windows Task Scheduler to run `python.exe` with the absolute path to `instagram_publish.py` and argument `publish-next`. Use the project folder for **Start in**. The PC must be on and signed in. If an earlier publish has an uncertain outcome, reconcile it on the Instagram profile before changing the local receipt.
+Enter the Page token at the hidden prompt. It is saved as `INSTAGRAM_PAGE_ACCESS_TOKEN` in the ignored project `.env` file. The Instagram account ID and username are stored in `secrets/instagram.json`. YouTube OAuth sign-in saves the channel and credentials as `YOUTUBE_TOKEN_JSON` in `.env`. Review the video in the local queue first, then approve it explicitly for Instagram. `publish-next` can publish one approved Reel per India calendar day. It publishes immediately when Meta finishes processing. Start with one manual test, then use Windows Task Scheduler to run `python.exe` with `-m src.publishing.instagram_publish publish-next` and the project root folder for **Start in**. The PC must be on and signed in. If an earlier publish has an uncertain outcome, reconcile it on the Instagram profile before changing the local receipt.
 
 From the repo, register the Instagram task with:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\setup-publisher.ps1 -Instagram -At 19:15
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\setup-publisher.ps1 -Instagram -At 19:15
 ```
 
 Use the YouTube `-Queue` task to publish the same reviewed drafts on both
@@ -521,7 +521,7 @@ captions, music, sound cues, and end card.
 
 ```powershell
 python -m pip install manim==0.22.1
-python shorts.py generate --topic rainbow-split --offline
+python -m src.pipeline.shorts generate --topic rainbow-split --offline
 ```
 
 The job's `metadata.json` records the diagram renderer and a suggested

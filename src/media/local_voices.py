@@ -8,7 +8,9 @@ import tempfile
 from tempfile import TemporaryDirectory
 import wave
 
-WINDOWS_SCRIPT = Path(__file__).with_name("windows-voice.ps1")
+from src.core.paths import SCRIPTS_DIR
+
+WINDOWS_SCRIPT = SCRIPTS_DIR / "windows-voice.ps1"
 KOKORO_RELEASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1"
 KOKORO_FILES = {"kokoro-v1.0.int8.onnx": 114119327, "voices-v1.0.bin": 28214398}
 

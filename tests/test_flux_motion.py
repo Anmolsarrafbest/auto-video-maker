@@ -9,12 +9,10 @@ import wave
 
 from PIL import Image
 
-import rate_limiter
-import render
-import shorts
-import storyboard
-import visuals
-import youtube
+from src.core import rate_limiter
+from src.media import render, visuals
+from src.pipeline import shorts, storyboard
+from src.publishing import youtube
 
 
 def flux_response(color):
@@ -195,7 +193,7 @@ class FluxMotionTests(unittest.TestCase):
         with (
             patch.object(shorts, "MIN_DURATION_SEC", 4),
             patch.object(shorts, "narration", side_effect=narration),
-            patch("hindi_captions.recognized_words", return_value=[]),
+            patch("src.media.hindi_captions.recognized_words", return_value=[]),
             patch.object(render, "FPS", 30),
             patch.object(render, "render_flux_motion", side_effect=check_motion) as motion,
             patch.object(render, "xfade_frames", wraps=render.xfade_frames) as xfade,

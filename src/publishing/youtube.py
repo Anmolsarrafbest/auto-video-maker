@@ -29,14 +29,14 @@ def read_json(path):
 
 
 def read_token(path):
-    from local_secrets import secret
+    from src.core.local_secrets import secret
 
     value = secret("YOUTUBE_TOKEN_JSON")
     return json.loads(value) if value else read_json(path)
 
 
 def has_token(path):
-    from local_secrets import secret
+    from src.core.local_secrets import secret
 
     return bool(secret("YOUTUBE_TOKEN_JSON")) or path.is_file()
 
@@ -55,7 +55,7 @@ def sign_in(client_path, token_path):
     credentials = flow.run_local_server(port=0, prompt="consent", timeout_seconds=180)
     with AuthorizedSession(credentials) as session:
         selected = channel(session)
-    from local_secrets import store_secret
+    from src.core.local_secrets import store_secret
 
     store_secret("YOUTUBE_TOKEN_JSON", json.dumps(
         {"channel": selected, "credentials": json.loads(credentials.to_json())}

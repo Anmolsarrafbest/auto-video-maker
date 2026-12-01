@@ -5,15 +5,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
-import footage
-import instagram_publish
-import notify
-import queue_publish
-import render
-import shorts
-import storyboard
-import visuals
-import youtube
+from src.core import notify
+from src.media import footage, render, visuals
+from src.pipeline import shorts, storyboard
+from src.publishing import instagram_publish, queue_publish, youtube
 from PIL import Image
 
 
@@ -71,8 +66,8 @@ class AutomationTests(unittest.TestCase):
                 patch.object(shorts.analytics_store, "store_path", return_value=root / "performance.db"),
                 patch.object(shorts, "publish", side_effect=fake_youtube) as youtube_upload,
                 patch.object(instagram_publish, "publish_reels", side_effect=ValueError("Meta unavailable")) as reels,
-                patch("queue_publish.qa_gate", return_value={"passed": True, "errors": [], "warnings": []}),
-                patch("sys.argv", ["shorts.py", "discover-batch", "--count", "1", "--platform", "both",
+                patch("src.publishing.queue_publish.qa_gate", return_value={"passed": True, "errors": [], "warnings": []}),
+                patch("sys.argv", ["src/pipeline/shorts.py", "discover-batch", "--count", "1", "--platform", "both",
                                    "--no-auto-visuals", "--summary-file", str(summary)]),
             ):
                 with self.assertRaisesRegex(ValueError, "YouTube 1/1, Instagram 0/1"):
@@ -356,8 +351,8 @@ class AutomationTests(unittest.TestCase):
             with patch.object(shorts, "VOICE_DIR", voices_dir), \
                     patch.object(shorts, "encode", side_effect=create_fake_encode), \
                     patch.object(shorts, "narration", return_value=[(0.14, 2.0), (2.25, 36.4)]), \
-                    patch("queue_publish.inspect_draft", return_value={"duration_seconds": 39.0, "integrated_lufs": -14.0, "warnings": []}), \
-                    patch("visuals.selected_storyboard", return_value=({}, None)):
+                    patch("src.publishing.queue_publish.inspect_draft", return_value={"duration_seconds": 39.0, "integrated_lufs": -14.0, "warnings": []}), \
+                    patch("src.media.visuals.selected_storyboard", return_value=({}, None)):
                 job1 = root / "job1"
                 shorts.render_job(topic, "Discovery", None, job1)
                 meta1 = shorts.read_json(job1 / "metadata.json")
@@ -369,8 +364,8 @@ class AutomationTests(unittest.TestCase):
             with patch.object(shorts, "VOICE_DIR", voices_dir), \
                     patch.object(shorts, "encode", side_effect=create_fake_encode), \
                     patch.object(shorts, "narration", side_effect=[long_tts, short_tts]), \
-                    patch("queue_publish.inspect_draft", return_value={"duration_seconds": 60.0, "integrated_lufs": -14.0, "warnings": []}), \
-                    patch("visuals.selected_storyboard", return_value=({}, None)):
+                    patch("src.publishing.queue_publish.inspect_draft", return_value={"duration_seconds": 60.0, "integrated_lufs": -14.0, "warnings": []}), \
+                    patch("src.media.visuals.selected_storyboard", return_value=({}, None)):
                 job2 = root / "job2"
                 shorts.render_job(topic, "Discovery", None, job2)
                 meta2 = shorts.read_json(job2 / "metadata.json")
@@ -385,7 +380,7 @@ class AutomationTests(unittest.TestCase):
             ok_job.mkdir()
             (ok_job / "short.mp4").write_bytes(b"mp4")
             meta = {"topic_id": "discovered-dynamic", "target_duration_seconds": None, "visual_timeline": []}
-            with patch("queue_publish.subprocess.run", return_value=Mock(stderr="  Duration: 00:00:48.00, start: 0\n Summary:\n     I: -14.0 LUFS\n")):
+            with patch("src.publishing.queue_publish.subprocess.run", return_value=Mock(stderr="  Duration: 00:00:48.00, start: 0\n Summary:\n     I: -14.0 LUFS\n")):
                 qa = queue_publish.inspect_draft(ok_job / "short.mp4", meta)
             self.assertEqual(qa["warnings"], [])
             shorts.save_json(ok_job / "metadata.json", {**meta, "qa": qa})
@@ -420,8 +415,8 @@ class AutomationTests(unittest.TestCase):
                 patch.object(shorts.visuals, "cache_storyboard"), \
                 patch.object(shorts, "completed_jobs", return_value=[]), \
                 patch.object(shorts, "load_published_history", return_value=[]), \
-                patch("queue_publish.qa_gate", return_value={"passed": True, "errors": [], "warnings": []}), \
-                patch("sys.argv", ["shorts.py", "discover-batch", "--count", "2", "--platform", "draft", "--delay-seconds", "0"]):
+                patch("src.publishing.queue_publish.qa_gate", return_value={"passed": True, "errors": [], "warnings": []}), \
+                patch("sys.argv", ["src/pipeline/shorts.py", "discover-batch", "--count", "2", "--platform", "draft", "--delay-seconds", "0"]):
             parsed = shorts.cli()
             shorts.run_discover_batch(parsed, [], lambda: {})
         self.assertEqual(seen_seconds, [None, None])
@@ -447,7 +442,7 @@ class AutomationTests(unittest.TestCase):
         diagram_frame = (Image.new("RGB", (1080, 608), (240, 240, 240)),)
         assets = {0: landscape_video, 1: photo1, 2: photo2}
 
-        with patch("render.FPS", 4):
+        with patch("src.media.render.FPS", 4):
             out = list(render.frames(
                 topic, beats, timings, 4, visual_timeline=timeline,
                 storyboard=assets, load_visual=lambda k: assets[k], load_diagram=lambda _: diagram_frame,
@@ -526,8 +521,8 @@ class AutomationTests(unittest.TestCase):
         validated = storyboard.validate_visual_beats(expanded, narration_lines, 36)
         plan = [("hook", narration_lines[0], .14), ("answer", narration_lines[1], .25)]
         timings = [(.14, 2.0), (2.25, 34.0)]
-        from hindi_captions import build_word_timeline
-        with patch("hindi_captions.recognized_words", return_value=[]):
+        from src.media.hindi_captions import build_word_timeline
+        with patch("src.media.hindi_captions.recognized_words", return_value=[]):
             word_lines, _ = build_word_timeline(Path("unused.wav"), "en", plan, timings)
         timeline = storyboard.resolve_visual_timeline({"discovery": {"beats": validated}}, word_lines, plan, timings, 36)
         for segment in timeline:
@@ -577,7 +572,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(deduped.lower().count("#shorts"), 1)
 
     def test_gemini_read_timeout_falls_back_to_flash_lite_and_loc_provider_registered(self):
-        import rate_limiter
+        from src.core import rate_limiter
         import requests
 
         self.assertIn("loc", rate_limiter.PROVIDER_LIMITS)
@@ -593,7 +588,7 @@ class AutomationTests(unittest.TestCase):
         self.assertIn("gemini-3.1-flash-lite", post.call_args_list[1].args[0])
 
     def test_hydrogen_503_switches_immediately_to_flash_lite(self):
-        import rate_limiter
+        from src.core import rate_limiter
 
         busy = Mock(status_code=503, headers={"Retry-After": "60"})
         ok = Mock(status_code=200)

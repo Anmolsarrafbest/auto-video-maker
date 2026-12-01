@@ -9,16 +9,23 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
+_ROOT = Path(__file__).resolve().parents[2]
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
+
+from src.core.paths import DATA_DIR, ROOT, ensure_repo_paths
+
+ensure_repo_paths()
+
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 import requests
 
-from local_secrets import secret
-import analytics_store as store
-from youtube import ANALYTICS_SCOPE, API, read_json, read_token
+from src.core.local_secrets import secret
+from src.analytics import analytics_store as store
+from src.publishing.youtube import ANALYTICS_SCOPE, API, read_json, read_token
 
-ROOT = Path(__file__).resolve().parent
 REPORTS = "https://youtubeanalytics.googleapis.com/v2/reports"
 YOUTUBE_ZONE = ZoneInfo("America/Los_Angeles")
 IG_METRICS = ("views", "reach", "likes", "comments", "shares", "saved")
@@ -188,14 +195,14 @@ def hashtags(text):
 
 
 def sync_history(history, destination=None, *, now=None, days=60):
-    import instagram_publish as instagram
-    import shorts
+    from src.publishing import instagram_publish as instagram
+    from src.pipeline import shorts
 
     now = now or datetime.now(timezone.utc)
     destination = Path(destination) if destination is not None else store.store_path()
     cutoff = now - timedelta(days=days)
     rows = []
-    library = {entry["id"]: entry.get("category", "") for entry in read_json(shorts.ROOT / "topics.json")}
+    library = {entry["id"]: entry.get("category", "") for entry in read_json(DATA_DIR / "topics.json")}
     jobs = {}
     for job in shorts.completed_jobs():
         try:
@@ -404,7 +411,7 @@ def persist_observations(path, rows, checkpoint_rows, now, youtube_status, insta
 
 
 def main():
-    from shorts import HISTORY_FILE, load_published_history
+    from src.pipeline.shorts import HISTORY_FILE, load_published_history
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, choices=range(1, 61), default=60)

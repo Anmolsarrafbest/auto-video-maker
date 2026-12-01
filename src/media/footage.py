@@ -6,9 +6,11 @@ import re
 import subprocess
 import requests
 from PIL import Image
-from storyboard import CLIPS
 
-CACHE = Path(__file__).resolve().parent / "assets-cache"
+from src.core.paths import CACHE_DIR
+from src.pipeline.storyboard import CLIPS
+
+CACHE = CACHE_DIR
 
 
 def cache_file(topic_id):
