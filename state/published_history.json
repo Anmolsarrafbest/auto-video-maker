@@ -379,5 +379,72 @@
       "#physics",
       "#nobelprize"
     ]
+  },
+  {
+    "date": "2026-12-02",
+    "title": "The Mechanical Turk's Secret #shorts #TechnologyHistory #history",
+    "topic_id": "discovered-the-mechanical-turk-s-secret",
+    "youtube_url": "https://youtu.be/m2KeYqA8nKU",
+    "instagram_url": "https://www.instagram.com/reel/DgbBBNuKnbs/",
+    "qa_warnings": [],
+    "performance_id": "803d8707ae8344acbec5a6d21ad78431",
+    "core_claim": "The Mechanical Turk was an automaton chess player that was actually operated by a human hidden inside.",
+    "subject_keywords": [
+      "Mechanical Turk",
+      "automaton",
+      "chess"
+    ],
+    "video_id": "m2KeYqA8nKU",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technologyhistory",
+      "#history",
+      "#chess",
+      "#automaton"
+    ],
+    "yt_published_at": "2026-12-01T22:07:35.823592+00:00",
+    "category": "Technology History",
+    "published_at": "2026-12-01T22:07:35.823592+00:00",
+    "ig_media_id": "18122138792598703",
+    "ig_published_at": "2026-12-01T22:08:19.160324+00:00",
+    "instagram_hashtags": [
+      "#history",
+      "#chess",
+      "#automaton",
+      "#technology",
+      "#technologyhistory"
+    ]
+  },
+  {
+    "date": "2026-12-02",
+    "title": "The Archerfish's Hydrodynamic Aim #shorts #AnimalBehavior #archerfish",
+    "topic_id": "discovered-the-archerfish-s-hydrodynamic-aim",
+    "youtube_url": "https://youtu.be/-9iCKDvEb68",
+    "instagram_url": "https://www.instagram.com/reel/DgbBfQVKsVm/",
+    "qa_warnings": [],
+    "performance_id": "2d088167d1264c92bf5d042b3e804a7b",
+    "core_claim": "The archerfish modulates the jet's velocity, forcing the tail of the stream to catch up to the head for maximum impact force.",
+    "subject_keywords": [
+      "archerfish",
+      "predation"
+    ],
+    "video_id": "-9iCKDvEb68",
+    "youtube_hashtags": [
+      "#shorts",
+      "#animalbehavior",
+      "#archerfish",
+      "#science"
+    ],
+    "yt_published_at": "2026-12-01T22:11:46.688294+00:00",
+    "category": "Animal Behavior",
+    "published_at": "2026-12-01T22:11:46.688294+00:00",
+    "ig_media_id": "18381493600243240",
+    "ig_published_at": "2026-12-01T22:12:20.454972+00:00",
+    "instagram_hashtags": [
+      "#archerfish",
+      "#animalbehavior",
+      "#science",
+      "#nature"
+    ]
   }
 ]
