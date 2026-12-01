@@ -254,5 +254,61 @@
     "youtube_url": "https://youtu.be/HhuiHzzfD8c",
     "instagram_url": "https://www.instagram.com/reel/DgXpNTTIQuv/",
     "qa_warnings": []
+  },
+  {
+    "date": "2026-12-01",
+    "title": "The First Braille Printing Press #shorts #HistoryofTechnology #braille",
+    "topic_id": "discovered-the-first-braille-printing-press",
+    "youtube_url": "https://youtu.be/cyiwq4al33s",
+    "instagram_url": "https://www.instagram.com/reel/DgZQnDHKCK2/",
+    "qa_warnings": [],
+    "video_id": "cyiwq4al33s",
+    "youtube_hashtags": [
+      "#shorts",
+      "#historyoftechnology",
+      "#braille",
+      "#accessibility",
+      "#inventions"
+    ],
+    "yt_published_at": "2026-12-01T05:45:21.990597+00:00",
+    "category": "History of Technology",
+    "published_at": "2026-12-01T05:45:21.990597+00:00",
+    "ig_media_id": "17895054387457409",
+    "ig_published_at": "2026-12-01T05:46:00.039466+00:00",
+    "instagram_hashtags": [
+      "#braille",
+      "#accessibility",
+      "#inventions",
+      "#history",
+      "#historyoftechnology"
+    ]
+  },
+  {
+    "date": "2026-12-01",
+    "title": "The Mudskipper's Land Expedition #shorts #AnimalBehavior #mudskipper",
+    "topic_id": "discovered-the-mudskipper-s-land-expedition",
+    "youtube_url": "https://youtu.be/7cOguw63wlM",
+    "instagram_url": "https://www.instagram.com/reel/DgZQ5yCqCTB/",
+    "qa_warnings": [],
+    "video_id": "7cOguw63wlM",
+    "youtube_hashtags": [
+      "#shorts",
+      "#animalbehavior",
+      "#mudskipper",
+      "#fishfacts",
+      "#evolution"
+    ],
+    "yt_published_at": "2026-12-01T05:47:58.388604+00:00",
+    "category": "Animal Behavior",
+    "published_at": "2026-12-01T05:47:58.388604+00:00",
+    "ig_media_id": "18227439058345683",
+    "ig_published_at": "2026-12-01T05:48:31.763871+00:00",
+    "instagram_hashtags": [
+      "#mudskipper",
+      "#fishfacts",
+      "#evolution",
+      "#nature",
+      "#animalbehavior"
+    ]
   }
 ]
