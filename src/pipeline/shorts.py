@@ -1452,6 +1452,8 @@ def run_discover_batch(args, topics, current_trends):
                     entry["platforms"] = {platform: result["status"] for platform, result in outcome.items()}
                     entry["error"] = "\n".join(f"{platform}: {result['error']}"
                                                 for platform, result in outcome.items() if result.get("error"))
+                    if entry["error"]:
+                        print(f"Publish blocked for {job.name}: {entry['error']}", file=sys.stderr)
                     upload_path = job / "upload.json"
                     if upload_path.is_file():
                         vid = read_json(upload_path).get("video_id")

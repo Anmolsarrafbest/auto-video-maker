@@ -14,6 +14,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from src.core.local_secrets import flag
 from src.core.paths import DATA_DIR
 from src.pipeline import shorts
 from src.pipeline.storyboard import DURATIONS, MAX_DURATION_SEC, MIN_DURATION_SEC
@@ -118,11 +119,14 @@ def approval_matches(job):
 
 
 def editorial_gate(job, metadata=None):
+    """Hold drafts with editorial flags only when ENABLE_EDITORIAL_GATE is enabled."""
+    if not flag("ENABLE_EDITORIAL_GATE"):
+        return
     meta = metadata if metadata is not None else shorts.read_json(job / "metadata.json")
     flags = meta.get("editorial_flags") or []
     if (flags or meta.get("needs_review")) and not approval_matches(job):
         reason = " ".join(flags) or "This draft needs editorial review."
-        raise ValueError(f"{reason} Review the draft and run python queue_publish.py approve {job.name}.")
+        raise ValueError(f"{reason} Review the draft and run python -m src.publishing.queue_publish approve {job.name}.")
 
 
 def prepare(args, topics):

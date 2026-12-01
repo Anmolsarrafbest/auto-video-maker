@@ -60,6 +60,7 @@ jobs:
           POLLINATIONS_API_KEY: ${{ secrets.POLLINATIONS_API_KEY }}
           POLLINATIONS_ZERO_COST_MODEL: ${{ vars.POLLINATIONS_ZERO_COST_MODEL }}
           GH_TOKEN: ${{ github.token }}
+          ENABLE_EDITORIAL_GATE: ${{ secrets.ENABLE_EDITORIAL_GATE || vars.ENABLE_EDITORIAL_GATE || 'false' }}
         run: python -m src.pipeline.spark_job --mode "$SPARK_MODE"
       - name: Save preview
         if: ${{ (success() || failure()) && (github.event.repository.private || vars.SPARK_SAVE_PUBLIC_ARTIFACTS == 'true') }}

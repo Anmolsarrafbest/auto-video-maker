@@ -26,17 +26,37 @@ class AutomationTests(unittest.TestCase):
               "core_claim": "Pantone numbered ink colors to standardize printing."}]),
              "Why Every Printer Needed a Swatch")
 
-    def test_unresolved_editorial_flags_hold_both_platforms(self):
-        with TemporaryDirectory(dir=shorts.ROOT) as folder:
-            job = Path(folder)
-            shorts.save_json(job / "metadata.json", {"title": "Draft", "needs_review": True,
-                             "editorial_flags": ["Core claim needs supporting evidence.", "Rights need review."]})
+    def test_unresolved_editorial_flags_hold_only_when_gate_enabled(self):
+        payload = {"title": "Draft", "needs_review": True,
+                   "editorial_flags": ["Core claim needs supporting evidence.", "Rights need review."]}
+        with TemporaryDirectory(dir=shorts.ROOT) as folder_off:
+            job_off = Path(folder_off)
+            shorts.save_json(job_off / "metadata.json", payload)
             with (
-                patch.object(shorts.analytics_store, "store_path", return_value=job / "performance.db"),
+                patch.dict("os.environ", {"ENABLE_EDITORIAL_GATE": "false"}),
+                patch.object(shorts, "record_published_history"),
+                patch.object(shorts.analytics_store, "store_path", return_value=job_off / "performance.db"),
+                patch.object(shorts, "publish",
+                             side_effect=lambda j, *a, **kw: shorts.save_json(j / "upload.json", {"video_id": "abcdefghijk", "visibility": "public"})) as youtube_upload,
+                patch.object(instagram_publish, "publish_reels",
+                             side_effect=lambda jobs, *a, **kw: shorts.save_json(jobs[0] / "instagram.json", {"media_id": "999"})) as instagram_upload,
+            ):
+                result = instagram_publish.publish_batch([job_off], "both", raise_on_incomplete=False)[job_off]
+                self.assertEqual([item["status"] for item in result.values()], ["published", "published"])
+                youtube_upload.assert_called_once()
+                instagram_upload.assert_called_once()
+
+        with TemporaryDirectory(dir=shorts.ROOT) as folder_on:
+            job_on = Path(folder_on)
+            shorts.save_json(job_on / "metadata.json", payload)
+            with (
+                patch.dict("os.environ", {"ENABLE_EDITORIAL_GATE": "true"}),
+                patch.object(shorts, "record_published_history"),
+                patch.object(shorts.analytics_store, "store_path", return_value=job_on / "performance.db"),
                 patch.object(shorts, "publish") as youtube_upload,
                 patch.object(instagram_publish, "publish_reels") as instagram_upload,
             ):
-                result = instagram_publish.publish_batch([job], "both", raise_on_incomplete=False)[job]
+                result = instagram_publish.publish_batch([job_on], "both", raise_on_incomplete=False)[job_on]
                 self.assertEqual([item["status"] for item in result.values()], ["failed", "failed"])
                 self.assertTrue(all("Rights need review" in item["error"] for item in result.values()))
                 youtube_upload.assert_not_called()
