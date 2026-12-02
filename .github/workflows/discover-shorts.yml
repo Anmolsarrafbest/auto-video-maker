@@ -60,7 +60,7 @@ jobs:
   discover:
     if: vars.SPARK_RENDER_ENABLED == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04 # Playwright 1.58 Chromium dependencies
-    timeout-minutes: 25
+    timeout-minutes: 90 # Allow cold setup and up to five CPU renders at 60 fps.
     env:
       USE_LOCAL_GPU: ${{ vars.USE_LOCAL_GPU || 'false' }}
       ENABLE_REMOTION: ${{ vars.ENABLE_REMOTION || 'false' }}
