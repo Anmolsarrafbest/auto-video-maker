@@ -18,7 +18,7 @@ concurrency:
 jobs:
   render:
     if: vars.SPARK_RENDER_ENABLED == 'true' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright 1.58 Chromium dependencies
     timeout-minutes: 25
     permissions:
       contents: write
