@@ -620,6 +620,14 @@ def find_topic_repeat(topic, previous):
     return None
 
 
+class ManagedNarrationDurationError(ValueError):
+    pass
+
+
+class RepeatedDiscoveryTopic(ValueError):
+    pass
+
+
 def discover_topic(seconds, trends, previous_titles, *, subject_area=None, requests_sent=None,
                    hq_script=False, loop=False, enable_remotion=False, use_threejs=False, analytics_guidance=None,
                    managed=False):
@@ -658,6 +666,12 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
             f"Pitch one original vertical Short and write its exact English dialogue. "
             f"Aim for roughly {low_words} to {high_words} spoken words (~{seconds}s at natural 1.0x pacing) as a soft creative guideline, "
             f"and keep the full script well under {DISCOVERY_MAX_WORDS} words. "
+        )
+    managed_min_words = math.ceil((45 - reserved) * 2.2)
+    if managed:
+        length_guidance += (
+            f"Write at least {managed_min_words} spoken words across hook and explanation. "
+            "Add concrete, source-supported details and give each detail its own visual beat. "
         )
     instruction = (
         "Act as an expert short-form video scriptwriter. "
@@ -839,6 +853,19 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
                 continue
             word_count = sum(len(result[name].split()) for name in ("hook", "explanation"))
             est_seconds = word_count / 2.2 + reserved
+            if managed and word_count < managed_min_words:
+                if attempt == max_attempts - 1:
+                    raise ManagedNarrationDurationError(
+                        f"Gemini returned only {word_count} spoken words after three attempts "
+                        f"(managed minimum: {managed_min_words})."
+                    )
+                correction = (
+                    f"\nThe previous response had only {word_count} spoken words. "
+                    f"Write at least {managed_min_words} words in hook and explanation, "
+                    "with additional source-supported detail and matching beat anchors."
+                )
+                print(correction.strip(), flush=True)
+                continue
             raw_beats = model_output.get("beats")
             if word_count > DISCOVERY_MAX_WORDS or est_seconds > MAX_DURATION_SEC:
                 if attempt < max_attempts - 1:
@@ -900,7 +927,7 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
     excerpt = excerpt.strip()[:700] if isinstance(excerpt, str) else ""
     if not slug or find_topic_repeat({"title": result["title"], "core_claim": core_claim,
                                       "subject_keywords": subject_keywords}, previous_titles):
-        raise ValueError("Gemini returned a previously used title.")
+        raise RepeatedDiscoveryTopic("Gemini returned a previously used title.")
     matched_trend = result["trend"] if any(result["trend"] in titles for titles in trends.values()) else ""
     event_media = model_output.get("event_media_url")
     archival = model_output.get("real_event") is True
@@ -1039,7 +1066,7 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
         if topic.get("discovery"):
             seconds = min(MAX_DURATION_SEC, max(MIN_DURATION_SEC, seconds))
         if threejs_mode and not 45 <= seconds <= 60:
-            raise ValueError(f"Measured narration yields a {seconds:g}s draft. Managed Shorts require 45–60 seconds.")
+            raise ManagedNarrationDurationError(f"Measured narration yields a {seconds:g}s draft. Managed Shorts require 45–60 seconds.")
         if target_seconds is None:
             print(f"Audio-driven duration: {seconds}s (narration ends at {narration_end:.2f}s).")
         elif seconds != target_seconds:
@@ -1522,37 +1549,60 @@ def run_discover_batch(args, topics, current_trends):
             "error": "",
         }
         try:
-            topic = discover_topic(
-                seconds, current_trends(), titles,
-                subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
-                requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **render_options,
-                **({"managed": True} if mode else {}),
-                analytics_guidance=analytics_engine.get_generation_guidance(
-                    index, platform="instagram" if args.platform == "instagram" else "youtube"),
-            )
-            style = styles[(index - 1) % len(styles)]
-            topic = discovery_treatment(topic, style)
+            rejected = []
             if mode:
                 from src.pipeline.visual_director import duplicate_topic
 
                 audit = []
                 key = "" if args.offline else secret("GEMINI_FREE_API_KEY").strip()
-                if duplicate_topic(key, topic["title"] + " " + topic.get("core_claim", ""), titles, audit):
-                    raise ValueError("Semantic deduplication detected a repeated topic.")
-                topic["director_audit"] = audit
-                run_id, job = publish_lock.new_run()
-                entry["run_id"] = run_id
-                entry["workspace"] = f"tmp_runs/{run_id}"
+            for attempt in range(3):
+                try:
+                    topic = discover_topic(
+                        seconds, current_trends(), rejected + titles,
+                        subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
+                        requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **render_options,
+                        **({"managed": True} if mode else {}),
+                        analytics_guidance=analytics_engine.get_generation_guidance(
+                            index, platform="instagram" if args.platform == "instagram" else "youtube"),
+                    )
+                except RepeatedDiscoveryTopic as error:
+                    print(f"{error} Skipping pitch (attempt {attempt + 1}/3).", flush=True)
+                    continue
+                if mode and duplicate_topic(
+                    key, topic["title"] + " " + topic.get("core_claim", ""), titles, audit
+                ):
+                    rejected.insert(0, topic)
+                    print(f'Skipping repeated pitch "{topic["title"]}" (attempt {attempt + 1}/3).', flush=True)
+                    continue
+                style = styles[(index - 1) % len(styles)]
+                topic = discovery_treatment(topic, style)
+                if mode:
+                    topic["director_audit"] = audit
+                    run_id, job = publish_lock.new_run()
+                else:
+                    job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
+                if not mode and not (args.offline or args.no_auto_visuals):
+                    print(f'Sourcing visuals for "{topic["title"]}".', flush=True)
+                    visuals.cache_storyboard(topic, requests_sent=attempts)
+                print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
+                try:
+                    render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop,
+                               verify_evidence=not args.offline, **render_options,
+                               **({"threejs_mode": mode, "online_director": not (args.offline or args.no_auto_visuals)}
+                                  if mode else {}))
+                except ManagedNarrationDurationError as error:
+                    job.parent.rmdir()
+                    rejected.insert(0, topic)
+                    print(f"{error} Requesting a different pitch (attempt {attempt + 1}/3).", flush=True)
+                    if attempt == 2:
+                        raise
+                    continue
+                if mode:
+                    entry["run_id"] = run_id
+                    entry["workspace"] = f"tmp_runs/{run_id}"
+                break
             else:
-                job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
-            if not mode and not (args.offline or args.no_auto_visuals):
-                print(f'Sourcing visuals for "{topic["title"]}".', flush=True)
-                visuals.cache_storyboard(topic, requests_sent=attempts)
-            print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
-            render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop,
-                       verify_evidence=not args.offline, **render_options,
-                       **({"threejs_mode": mode, "online_director": not (args.offline or args.no_auto_visuals)}
-                          if mode else {}))
+                raise ValueError("Gemini returned repeated topics on all three attempts for this slot.")
             audio = read_json(job / "metadata.json").get("production", {}).get("audio", {}) if (
                 job / "metadata.json").is_file() else {}
             entry["music_mode"] = audio.get("music", "unknown")
