@@ -102,6 +102,15 @@ def build_word_timeline(wav, language, plan, timings):
     return lines, "whisper" if detected else "estimated"
 
 
+def cue_timestamp(word_lines, cue, start, end):
+    from src.pipeline.storyboard import anchor_tokens, find_anchor
+
+    timed = [(token, at) for line in word_lines for word, at, _ in line
+             if start - 1e-6 <= at < end for token in anchor_tokens(word)]
+    match = find_anchor([word for word, _ in timed], anchor_tokens(cue), 0)
+    return float(timed[match][1]) if match is not None else None
+
+
 def ass_filter(scratch, topic, plan, timings, seconds, word_lines):
     hindi = topic.get("language") == "hi"
     font_name = "Noto Sans Devanagari" if hindi else ("Arial" if os.name == "nt" else "DejaVu Sans")

@@ -183,8 +183,8 @@ class FluxMotionTests(unittest.TestCase):
                 wav.writeframes(b"\x00\x00" * (24000 * 5))
             return [(0, .8), (1, 2.1)]
 
-        def check_motion(*args):
-            paths = render_flux_motion(*args)
+        def check_motion(*args, **kwargs):
+            paths = render_flux_motion(*args, **kwargs)
             self.assertTrue(paths, "FLUX Ken Burns graph returned no frames")
             return paths
 

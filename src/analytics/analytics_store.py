@@ -54,6 +54,21 @@ def open_store(path=None):
                 id INTEGER PRIMARY KEY, platform TEXT, attempted_at TEXT,
                 status TEXT, detail TEXT
             );
+            CREATE TABLE IF NOT EXISTS threejs_requests (
+                video_id TEXT REFERENCES videos, beat_id INTEGER, kind TEXT CHECK(kind IN ('subject','effect')),
+                name TEXT NOT NULL, topic_id TEXT NOT NULL, narration TEXT NOT NULL,
+                fallback TEXT NOT NULL, created_at TEXT NOT NULL,
+                PRIMARY KEY (video_id, beat_id, kind, name)
+            );
+            CREATE TABLE IF NOT EXISTS threejs_reviews (
+                kind TEXT, name TEXT, performance_boost REAL NOT NULL, comment_mentions INTEGER NOT NULL,
+                PRIMARY KEY (kind, name)
+            );
+            CREATE TABLE IF NOT EXISTS platform_comments (
+                platform TEXT, comment_id TEXT, video_id TEXT, body TEXT NOT NULL, observed_at TEXT NOT NULL,
+                PRIMARY KEY (platform, comment_id),
+                FOREIGN KEY (video_id, platform) REFERENCES platform_receipts
+            );
         """)
         columns = {row["name"] for row in db.execute("PRAGMA table_info(videos)")}
         for name in ("actual_video_clip_pct", "explanation_video_clip_sec", "explanation_video_clip_pct"):

@@ -22,7 +22,8 @@ from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 import requests
 
-from src.core.local_secrets import secret
+from src.core.local_secrets import flag, secret
+from src.core.rate_limiter import reserve_slot
 from src.analytics import analytics_store as store
 from src.publishing.youtube import ANALYTICS_SCOPE, API, read_json, read_token
 
@@ -194,7 +195,49 @@ def hashtags(text):
     return list(dict.fromkeys(tag.casefold() for tag in re.findall(r"(?<!\w)#[\w]{2,45}\b", text or "")))
 
 
-def sync_history(history, destination=None, *, now=None, days=60):
+def fetch_viewer_comments(session, rows, platform, *, graph=None):
+    """Sample one bounded page per recent owned video, using the active authorized session."""
+    identifier = "video_id" if platform == "youtube" else "ig_media_id"
+    selected = {}
+    for row in sorted(rows, key=lambda item: item["published_at"], reverse=True):
+        if row.get(identifier):
+            selected.setdefault(row[identifier], row)
+    for remote_id, row in list(selected.items())[:5]:
+        try:
+            reserve_slot(platform + "_comments")
+            if platform == "youtube":
+                response = session.get(f"{API}/commentThreads", params={
+                    "part": "snippet", "videoId": remote_id, "maxResults": 8, "order": "relevance",
+                    "textFormat": "plainText", "fields": "items(snippet(topLevelComment(id,snippet(textDisplay))))",
+                }, timeout=8)
+            else:
+                response = session.get(f"{graph}/{remote_id}/comments",
+                                       params={"fields": "id,text,like_count", "limit": 12}, timeout=8)
+            if response.status_code == 429:
+                warn(f"{platform} comments rate limited; skipping remaining comments.")
+                break
+            if response.status_code != 200:
+                warn(f"{platform} comments unavailable for one video (HTTP {response.status_code}).")
+                continue
+            data = response.json()
+            if platform == "youtube":
+                comments = [(thread.get("id"), (thread.get("snippet") or {}).get("textDisplay"))
+                            for item in data.get("items", [])
+                            if (thread := (item.get("snippet") or {}).get("topLevelComment"))]
+            else:
+                page = sorted(data.get("data", []), key=lambda comment: count(comment.get("like_count")) or 0,
+                              reverse=True)
+                comments = [(comment.get("id"), comment.get("text")) for comment in page]
+            row.setdefault("viewer_comments", {})[platform] = [
+                (key, body[:1000]) for key, body in comments[:5]
+                if isinstance(key, str) and isinstance(body, str) and body.strip()
+            ]
+        except (ValueError, requests.RequestException):
+            warn(f"{platform} comment sampling paused. Other analytics are unaffected.")
+            break
+
+
+def sync_history(history, destination=None, *, now=None, days=60, include_comments=False):
     from src.publishing import instagram_publish as instagram
     from src.pipeline import shorts
 
@@ -270,6 +313,9 @@ def sync_history(history, destination=None, *, now=None, days=60):
                 else:
                     youtube_status = "missing yt-analytics.readonly"
                     warn("YouTube Analytics scope missing. Basic stats are still available.")
+                if include_comments:
+                    fetch_viewer_comments(session, [row for row in rows if row.get("yt_channel_id") == channel_id
+                                                    and row.get("yt_privacy") == "public"], "youtube")
         except (OSError, ValueError, KeyError, GoogleAuthError, requests.RequestException):
             warn("YouTube stats unavailable for this run.")
     try:
@@ -303,6 +349,8 @@ def sync_history(history, destination=None, *, now=None, days=60):
                             break
                         except (ValueError, requests.RequestException):
                             warn("One Instagram reel could not be synced.")
+                if include_comments:
+                    fetch_viewer_comments(session, rows, "instagram", graph=instagram.GRAPH)
     except (OSError, ValueError, KeyError, requests.RequestException):
         warn("Instagram insights unavailable for this run.")
         instagram_status = "API unavailable"
@@ -313,6 +361,7 @@ def sync_history(history, destination=None, *, now=None, days=60):
     for row in rows:
         row.pop("instagram_key")
         row.pop("metadata")
+        row.pop("viewer_comments", None)
         row["yt_curve_collected"] = row["video_id"] in curves
     return rows
 
@@ -380,6 +429,7 @@ def persist_observations(path, rows, checkpoint_rows, now, youtube_status, insta
     observed = now.isoformat()
     with store.open_store(path) as db:
         store.purge_expired_youtube(db, now)
+        db.execute("DELETE FROM platform_comments WHERE observed_at<=?", ((now - timedelta(days=30)).isoformat(),))
         keys = {}
         for row in rows:
             key = row["performance_id"]
@@ -394,6 +444,12 @@ def persist_observations(path, rows, checkpoint_rows, now, youtube_status, insta
                 key_for_platform = store.save_receipt(db, key, platform, "published", platform_id=row[id_field],
                                                       published_at=published)
                 keys[key, platform] = key_for_platform
+                if platform in row.get("viewer_comments", {}):
+                    db.execute("DELETE FROM platform_comments WHERE video_id=? AND platform=?", (key_for_platform, platform))
+                    db.executemany("INSERT OR REPLACE INTO platform_comments VALUES (?, ?, ?, ?, ?)", [
+                        (platform, comment_id, key_for_platform, body, observed)
+                        for comment_id, body in row["viewer_comments"][platform]
+                    ])
                 metrics = {name: value for name, value in row.items()
                            if name.startswith(prefix) and name not in
                            ("ig_media_id", "ig_published_at", "yt_published_at", "yt_channel_id",
@@ -415,8 +471,14 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, choices=range(1, 61), default=60)
+    parser.add_argument("--comments", action="store_true", help="Collect a private sample of viewer comments")
     args = parser.parse_args()
-    rows = sync_history(load_published_history(HISTORY_FILE), days=args.days)
+    comments = args.comments or flag("THREEJS_SYNC_COMMENTS")
+    rows = sync_history(load_published_history(HISTORY_FILE), days=args.days, include_comments=comments)
+    if comments:
+        from src.analytics.threejs_backlog import write_report
+
+        write_report()
     youtube_count = sum(row.get("yt_views") is not None for row in rows)
     reels_count = sum(row.get("ig_views") is not None for row in rows)
     retention_count = sum(row.get("yt_averageViewPercentage") is not None for row in rows)

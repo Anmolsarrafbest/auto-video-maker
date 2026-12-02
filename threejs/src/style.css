@@ -1,0 +1,28 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #05070d; }
+body { color: #f8fafc; font-family: Arial, sans-serif; }
+canvas, .callouts { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hud {
+  position: absolute; z-index: 1; left: 9%; right: 12%; top: 16%; overflow: hidden;
+  padding: 2.4vw 3.2vw; border-left: max(2px, .32vw) solid #ff9e57;
+  background: linear-gradient(115deg, #131e30ed, #1422387a 73%, #14223800);
+}
+.hud span, .metrics small { color: #85d9f8; font-size: clamp(10px, 2vw, 26px); font-weight: 700; letter-spacing: .12em; }
+.hud h1 { font-size: clamp(20px, 5.2vw, 68px); line-height: 1.03; margin: .3em 0 .14em; overflow-wrap: anywhere; }
+.hud p { color: #cbd9e7; font-size: clamp(12px, 2.35vw, 30px); margin: 0; overflow-wrap: anywhere; }
+.metrics { display: flex; gap: 1.5vw; }
+.metrics div { margin-top: 1vw; padding: .7vw 1vw; background: #0a1425b8; border: 1px solid #5da0be70; }
+.metrics small { display: block; letter-spacing: .06em; }
+.metrics strong { font-size: clamp(14px, 3vw, 35px); color: #ffb347; }
+.callouts { z-index: 2; pointer-events: none; }
+.callouts path { fill: none; stroke: #38bdf8; stroke-width: max(1px, .19vw); }
+.callouts circle { fill: #ffb347; }
+.callouts text { font-size: clamp(9px, 2.05vw, 27px); fill: #f8fafc; font-weight: bold;
+  paint-order: stroke; stroke: #05070d; stroke-width: max(2px, .44vw); stroke-linejoin: round; }
+@media (orientation: landscape) {
+  .hud { right: 48%; padding: .8vw 1vw; }
+  .hud h1 { font-size: clamp(15px, 2.6vw, 56px); }
+  .hud p, .hud span, .metrics small { font-size: clamp(8px, 1.1vw, 23px); }
+  .metrics strong { font-size: clamp(12px, 2vw, 35px); }
+  .callouts text { font-size: clamp(9px, 1.2vw, 25px); }
+}

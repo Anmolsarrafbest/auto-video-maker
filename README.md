@@ -28,6 +28,7 @@ SHORTS_FPS=30
 ```
 
 Use `SHORTS_FPS=60` for smoother motion if the CPU has enough time to render.
+Drafts with Three.js beats render and export at native 60 FPS even when this setting is 30.
 The GPU flag is reserved for a future backend. All current rendering, narration,
 and transcription run on CPU. Install the Python dependencies and cache the
 multilingual Whisper tiny model once:
@@ -116,7 +117,72 @@ upload metadata.
 To preview Remotion graphics locally, install Node and run
 `npm ci --prefix remotion` once. Then generate a local draft with
 `python -m src.pipeline.shorts generate --topic venus-spin --seconds 12 --offline --enable-remotion`.
+The curated Venus draft uses the `VenusMotion` composition during the explanation.
+The orbit path, rotating surface marker, and period labels follow the narration cues in the reviewed topic.
 For a discovery draft use `python -m src.pipeline.shorts generate --discover --count 1 --enable-remotion`.
+
+### Local Three.js explanation scenes
+
+Install the locked Node dependencies and cache Playwright Chromium once.
+
+```powershell
+npm ci --prefix threejs
+npm exec --prefix threejs -- playwright install chromium
+python -m src.pipeline.shorts --threejs-qa
+```
+
+QA writes one portrait frame per template to `qa_frames/`. Run
+`python -m src.pipeline.shorts threejs-qa --landscape` for the 1920×1080 layout.
+Run `python -m src.pipeline.shorts threejs-qa --quality` to review all five templates and nine dynamic effects.
+Three.js uses full-resolution multisample antialiasing where Chromium supports it, ACES filmic tone mapping,
+and a high-quality 4:4:4 scene cache. Hybrid exports use 1080×1920 H.264 with Rec.709 color.
+CPU renders take longer at this setting.
+To render the draft-only pilot, cache the two reviewed sequences once, then run the pilot.
+
+```powershell
+python -m src.pipeline.shorts setup-footage --topic jupiter-spin
+python -m src.pipeline.shorts setup-footage --topic mars-sunset
+python -m src.pipeline.shorts threejs-pilot
+```
+
+Use `python -m src.pipeline.shorts generate --discover --count 1 --threejs` for a new Gemini draft,
+or add `--threejs` to an existing Spark draft invocation. Set `ENABLE_THREEJS=true` in the
+local `.env` to opt in across supported runs. Leave `THREEJS_GL_BACKEND=swiftshader` for CPU rendering.
+The optional Windows `d3d11` backend only changes Chromium's graphics backend. Narration,
+captions, and encoding continue using CPU tools. Three.js scenes are rendered and cached
+locally alongside the footage, with stock or diagram fallbacks if Chromium is unavailable.
+Scheduled publishing stays on its existing configuration.
+
+Three.js beat fields are optional. A beat with `visual_mode: "threejs"` requires a template,
+registered subject, one effect, a cue phrase spoken within the beat, and labels. For example:
+
+```json
+{"template":"orbital_mechanism","subject":"sun","effect":"eruption_arc","cue_word":"the Sun erupts","props":{"title":"A solar eruption","labels":["Plasma loop","Sun"]}}
+```
+
+This object goes in `threejs_spec`. Keep `anchor_text`, `visual_type`, and `search_query` on the beat
+for timing and fallback sourcing. Set `camera_punch: true` inside the spec for an optional dolly accent.
+If footage substitutes for an unavailable capability, pass `desired_threejs_subject` or
+`desired_threejs_effect` on the beat. The finished draft records the visual that actually ran.
+
+```powershell
+python -m src.pipeline.shorts threejs-qa --cme
+python -m src.analytics.analytics_sync --comments
+python -m src.analytics.threejs_backlog
+python -m src.analytics.threejs_backlog --review subject:magnetosphere --boost 2 --mentions 3
+```
+
+Comment collection is opt-in, with one page from up to five recent posts per platform per run.
+Viewer text is kept in the private performance database for up to 30 days of collection time and stays
+out of public history, render metadata, and Gemini requests. Use `--clear-comments` on the backlog command
+to clear the samples. The report displays native views, retention, and verbatim comment samples beside
+the editorial score. Only local gaps and explicitly reviewed inputs contribute to the score.
+
+GitHub Actions can enable Three.js with the repository variable `ENABLE_THREEJS=true`. Discovery and Spark
+use 25-minute jobs, SwiftShader, and full-size output with bloom. Public Actions caches contain locked
+dependencies, the browser and static bundles. Scene MP4s that contain unreleased material are cached locally.
+Hosted discovery comment collection also uses `THREEJS_SYNC_COMMENTS=true` and the existing private
+performance-state repository.
 The editor can request up to two transparent graphics, using a rolling stat,
 a two-bar comparison, or an opening title. Remotion stays off unless the CLI
 flag is present or `ENABLE_REMOTION=true` is set in `.env`. GitHub discovery

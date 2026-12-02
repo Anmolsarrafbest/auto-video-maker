@@ -29,6 +29,8 @@ PROVIDER_LIMITS = {
     "wikimedia": {"min_interval": 0.5, "daily_cap": None, "warn_at": None},
     "nasa": {"min_interval": 0.5, "daily_cap": None, "warn_at": None},
     "loc": {"min_interval": 0.5, "daily_cap": None, "warn_at": None},
+    "youtube_comments": {"min_interval": .35, "daily_cap": 30, "warn_at": 24},
+    "instagram_comments": {"min_interval": .5, "daily_cap": 30, "warn_at": 24},
 }
 
 

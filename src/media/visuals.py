@@ -917,6 +917,10 @@ def cache_storyboard(topic, *, requests_sent=None):
     if event and (old.get("event_year") != event_year or not old.get("real_event")):
         old = {}
     shots = {key: record for key, record in beat_cache_records(old, specs).items() if local_asset(record)}
+    threejs_gaps = {beat["beat_id"] for beat in requests_by_beat
+                    if beat.get("desired_threejs_subject") or beat.get("desired_threejs_effect")}
+    shots = {key: record for key, record in shots.items()
+             if key not in threejs_gaps or not record.get("synthetic")}
     if mix_media and not old.get("mixed_media"):
         shots = {key: record for key, record in shots.items() if record.get("supplied")}
     opening_id = next((beat["beat_id"] for beat in requests_by_beat
@@ -1055,6 +1059,8 @@ def cache_storyboard(topic, *, requests_sent=None):
     def store_flux(beat):
         nonlocal flux_attempts
         index = beat["beat_id"]
+        if index in threejs_gaps:
+            return False
         try:
             asset = cache_flux(topic, beat, allow_request=flux_attempts < FLUX_PER_VIDEO)
         except (requests.RequestException, OSError, ValueError, TypeError, Timeout) as error:
@@ -1159,7 +1165,7 @@ def cache_storyboard(topic, *, requests_sent=None):
         store_broll(beat_pos, beat)
         if index not in shots and index in candidate_pools and selections.get(index, -1) >= 0:
             store_match(index, candidate_pools[index], beat_pos, allow_second_video=True)
-        if index not in shots and secret("POLLINATIONS_ZERO_COST_MODEL").strip():
+        if index not in shots and index not in threejs_gaps and secret("POLLINATIONS_ZERO_COST_MODEL").strip():
             try:
                 asset = cache(topic_id, dict(illustration_request(query), automatic=True))
                 if asset["file"] not in used_files:

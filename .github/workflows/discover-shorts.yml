@@ -60,10 +60,12 @@ jobs:
   discover:
     if: vars.SPARK_RENDER_ENABLED == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 25
     env:
       USE_LOCAL_GPU: ${{ vars.USE_LOCAL_GPU || 'false' }}
       ENABLE_REMOTION: ${{ vars.ENABLE_REMOTION || 'false' }}
+      ENABLE_THREEJS: ${{ vars.ENABLE_THREEJS || 'false' }}
+      THREEJS_GL_BACKEND: swiftshader
       SHORTS_FPS: ${{ vars.SHORTS_FPS || '30' }}
       SHORTS_KOKORO_VOICE: ${{ vars.SHORTS_KOKORO_VOICE || 'auto' }}
       ENABLE_PEXELS: ${{ vars.ENABLE_PEXELS || 'false' }}
@@ -94,6 +96,9 @@ jobs:
       - name: Install Remotion dependencies
         if: env.ENABLE_REMOTION == 'true' && steps.remotion-dependencies.outputs.cache-hit != 'true'
         run: npm ci --prefix remotion --no-audit --no-fund
+      - name: Set up Three.js
+        if: env.ENABLE_THREEJS == 'true'
+        uses: ./.github/actions/setup-threejs
       - name: Prepare voices and captions
         run: |
           if [ -n "$SHORTS_KOKORO_VOICE" ]; then
@@ -146,6 +151,7 @@ jobs:
           INSTAGRAM_PAGE_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_PAGE_ACCESS_TOKEN }}
           SPARK_INSTAGRAM_ACCOUNT_ID: ${{ secrets.SPARK_INSTAGRAM_ACCOUNT_ID || vars.SPARK_INSTAGRAM_ACCOUNT_ID }}
           SPARK_INSTAGRAM_USERNAME: ${{ secrets.SPARK_INSTAGRAM_USERNAME || vars.SPARK_INSTAGRAM_USERNAME }}
+          THREEJS_SYNC_COMMENTS: ${{ vars.PERFORMANCE_STATE_REPOSITORY != '' && vars.THREEJS_SYNC_COMMENTS == 'true' && 'true' || 'false' }}
         run: python -m src.analytics.analytics_sync
       - name: Generate discovery Shorts
         env:

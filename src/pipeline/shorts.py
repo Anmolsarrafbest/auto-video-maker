@@ -1,6 +1,7 @@
 """Generate local Shorts drafts and optionally upload them to one YouTube channel."""
 
 import argparse
+import sqlite3
 from datetime import datetime
 import json
 import math
@@ -31,11 +32,12 @@ from google.auth.exceptions import RefreshError
 from src.analytics import analytics_engine, analytics_store
 from src.core import rate_limiter
 from src.core.local_secrets import secret
-from src.media import archives, footage, remotion_overlays, visuals
+from src.media import archives, footage, remotion_overlays, threejs_scenes, visuals
 from src.media.render import OUTRO_SECONDS, encode, narration, spoken_plan
 from src.pipeline.production import (ATTRIBUTION, DISCOVERY_TREATMENTS, VOICE_CREDITS, VOICE_SNAPSHOT,
                                      discovery_treatment, treatment, voice_credit)
 from src.pipeline.storyboard import (CLIPS, DIAGRAM_TEMPLATES, DISCOVERY_DURATIONS, DURATIONS, MAX_DURATION_SEC,
+                                     THREEJS_EFFECTS, THREEJS_SUBJECTS, THREEJS_TEMPLATES,
                                      MOTION_TEMPLATES, MIN_DURATION_SEC, VISUAL_TYPES, anchor_tokens, episode,
                                      find_anchor, flow_prompt, split_sparse_beats, validate_diagram,
                                      validate_motion_graphic, validate_visual_beats, visual_beat_text)
@@ -620,7 +622,7 @@ def find_topic_repeat(topic, previous):
 
 
 def discover_topic(seconds, trends, previous_titles, *, subject_area=None, requests_sent=None,
-                   hq_script=False, loop=False, enable_remotion=False, analytics_guidance=None):
+                   hq_script=False, loop=False, enable_remotion=False, use_threejs=False, analytics_guidance=None):
     key = secret("GEMINI_FREE_API_KEY").strip()
     if not key:
         raise ValueError("Set GEMINI_FREE_API_KEY to discover new topics.")
@@ -630,6 +632,7 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
     beat_target = "six to ten" if (seconds is None or seconds >= 25) else "four to eight"
     reserved = 0 if loop else OUTRO_SECONDS
     motion_enabled = remotion_overlays.enabled(enable_remotion)
+    threejs_enabled = threejs_scenes.enabled(use_threejs)
     context = {"trends": {region: titles[:12] for region, titles in trends.items()},
                "avoid_repeating": [topic_fingerprint(item)["title"] if isinstance(item, dict) else item
                                    for item in previous_titles[:80]]}
@@ -705,6 +708,20 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         "If you cannot provide a specific source, choose another idea. "
         "Give up to four space-separated Instagram hashtags that directly describe the subject. "
         "Do not claim a hashtag is trending. Do not invent footage or a source. "
+        + ("Set visual_mode to footage for real events, launches, telescopes, archival images or live action. "
+           "Use threejs for at most two explanation beats that need an orbital mechanism, cross-section, invisible "
+           "particles, or a scale comparison. Alternate with real footage where relevant. Include threejs_spec "
+           "only for threejs beats. Pick a template from " + ", ".join(THREEJS_TEMPLATES) + ". "
+           "In threejs_spec require subject from " + ", ".join(THREEJS_SUBJECTS) + " and one primary effect from "
+           + ", ".join(THREEJS_EFFECTS) + ". Set cue_word to 1–4 exact consecutive words in that beat when the action is spoken. "
+           "Only add an optional boolean camera_punch to emphasize the same cue. "
+           "If a needed subject or effect is missing, use footage and return desired_threejs_subject or desired_threejs_effect "
+           "as the missing registry name. Supply props.title (42 chars), optional subject description (66 chars), "
+           "and one or two short factual labels (up to three for cutaway), "
+           "and optional speed [0.25,2] and density [0.25,1.6]. Values and unit are for telemetry_card only, "
+           "one sourced value per label. Keep search_query as a real-media fallback. Do not simulate a specific event "
+           "as archival footage. Use diagram data as a fallback when it can explain the same mechanism. "
+           if threejs_enabled else "")
         + ("Add motion_graphic to at most two high-impact beats. Use HookTitle only on Beat 0 "
            "with props.title, at most 64 characters. Use StatCard with props.value and props.label "
            "for a sourced statistic. Use ComparisonChart with props.leftLabel, leftValue, rightLabel, "
@@ -740,6 +757,23 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
                                         "visual_type": {"type": "STRING", "enum": list(VISUAL_TYPES)},
                                         "search_query": {"type": "STRING"},
                                           "fallback_video_query": {"type": "STRING"},
+                                        **({"visual_mode": {"type": "STRING", "enum": ["footage", "threejs"]},
+                                            "desired_threejs_subject": {"type": "STRING"},
+                                            "desired_threejs_effect": {"type": "STRING"},
+                                            "threejs_spec": {"type": "OBJECT", "properties": {
+                                                "template": {"type": "STRING", "enum": list(THREEJS_TEMPLATES)},
+                                                "subject": {"type": "STRING"},
+                                                "effect": {"type": "STRING"},
+                                                "cue_word": {"type": "STRING"},
+                                                "camera_punch": {"type": "BOOLEAN"},
+                                                "props": {"type": "OBJECT", "properties": {
+                                                    **{name: {"type": "STRING"} for name in ("title", "subject", "unit")},
+                                                    **{name: {"type": "NUMBER"} for name in ("speed", "density")},
+                                                    "labels": {"type": "ARRAY", "items": {"type": "STRING"}},
+                                                    "values": {"type": "ARRAY", "items": {"type": "NUMBER"}}},
+                                                    "required": ["title", "labels"]}},
+                                                "required": ["template", "subject", "effect", "cue_word", "props"]}}
+                                           if threejs_enabled else {}),
                                         "callout_stat": {"type": "STRING"},
                                         "stat_callout": {"type": "OBJECT", "properties": {
                                             "value": {"type": "STRING"}, "label": {"type": "STRING"}},
@@ -891,7 +925,8 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
 
 
 def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None, planner=None,
-               hq_script=False, loop=False, enable_remotion=False, verify_evidence=False):
+               hq_script=False, loop=False, enable_remotion=False, use_threejs=False, verify_evidence=False,
+               footage_overrides=None):
     if topic.get("language") in PAUSED_LANGUAGES:
         raise ValueError("Hindi production is paused. Choose an English topic for now.")
     if job.exists():
@@ -900,6 +935,8 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
         topic = dict(topic, loop=True)
     if enable_remotion:
         topic = dict(topic, enable_remotion=True)
+    if use_threejs:
+        topic = dict(topic, enable_threejs=True)
     if topic.get("discovery") and not topic.get("discovery_style"):
         topic = discovery_treatment(topic)
     beats = list(topic["beats"])
@@ -935,6 +972,8 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
     visual = (visuals.selected(topic["id"])
               if not topic.get("discovery") and archive_path is None and "clip_source" not in direction else None)
     storyboard, icon = visuals.selected_storyboard(topic) if topic.get("discovery") else ({}, None)
+    if footage_overrides:
+        storyboard.update(footage_overrides)
     if visual:
         direction["visual_source"] = visual["source"]
 
@@ -1034,6 +1073,7 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
         )
         visual_credits = rendered.pop("visual_credits")
         visual_timeline = rendered.pop("visual_timeline")
+        evidence_edit = rendered.pop("evidence_edit", None)
         footage_metrics = {key: rendered.pop(key) for key in ("actual_video_clip_sec", "actual_video_clip_pct",
                            "explanation_video_clip_sec", "explanation_video_clip_pct") if key in rendered}
         if visual_timeline:
@@ -1043,6 +1083,9 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
         style = topic.get("format", "quiz")
         pause = next(gap for role, _, gap in spoken_plan(topic, beats) if role == "answer")
         metadata = youtube_metadata(topic, trends, archive_used=archive_path is not None)
+        if evidence_edit and evidence_edit["source_url"] not in metadata["description"]:
+            body, separator, tags = metadata["description"].rpartition("\n\n")
+            metadata["description"] = f'{body}\n\nEvidence: {evidence_edit["source_url"]}{separator}{tags}'
         if "clip_source" in direction:
             body, separator, tags = metadata["description"].rpartition("\n\n")
             clip = CLIPS[topic["id"]]
@@ -1079,6 +1122,7 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             **({"visual_timeline": visual_timeline} if visual_timeline else {}),
             "answer_pause_seconds": pause, "pinned_comment": pinned_comment(topic),
             "core_claim": claim, "editorial_flags": editorial_flags,
+            **({"evidence_edit": evidence_edit} if evidence_edit else {}),
             "needs_review": bool(editorial_flags),
             **({"discovery": topic["discovery"]} if "discovery" in topic else {}),
             "made_for_kids": False, "synthetic_media": synthetic, "containsSyntheticMedia": synthetic,
@@ -1110,6 +1154,14 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             encoding="utf-8",
         )
         scratch.rename(job)
+    if any(beat.get("desired_threejs_subject") or beat.get("desired_threejs_effect") for beat in visual_timeline):
+        from src.analytics import threejs_backlog
+
+        try:
+            threejs_backlog.record_requests(draft_metadata)
+            threejs_backlog.write_report()
+        except (OSError, sqlite3.Error, Timeout) as error:
+            print(f"Three.js backlog update unavailable ({type(error).__name__}). The draft is saved.", file=sys.stderr)
     print(f"{provenance}: {topic['title']}\n{job / 'short.mp4'}")
 
 
@@ -1296,7 +1348,14 @@ def publish(job, visibility, date, limit, allow_reviewed=False):
 
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:] == ["--threejs-qa"]:
+        return argparse.Namespace(command="threejs-qa", landscape=False, cme=False, quality=False)
     sub = parser.add_subparsers(dest="command", required=True)
+    qa = sub.add_parser("threejs-qa", help="Render a QA PNG for each Three.js scene")
+    qa.add_argument("--landscape", action="store_true", help="Render 1920x1080 QA frames")
+    qa.add_argument("--cme", action="store_true", help="Render the narration-cued solar eruption QA frame")
+    qa.add_argument("--quality", action="store_true", help="Render all templates and dynamic effects for review")
+    sub.add_parser("threejs-pilot", help="Render the offline NASA and Three.js pilot draft")
     sub.add_parser("setup-voice", help="Download the free Piper voice set")
     sub.add_parser("setup-kokoro", help="Cache the optional free CPU Kokoro voice assets")
     sub.add_parser("setup-captions", help="Download the free CPU Whisper tiny model for offline use")
@@ -1331,6 +1390,7 @@ def cli():
                           help="Write and render a seamless loop without a follow card")
     daily = sub.choices["daily"]
     generate.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
+    generate.add_argument("--threejs", action="store_true", help="Enable local Three.js explanation beats")
     daily.add_argument("--count", type=int, choices=(1, 2), default=1)
     daily.add_argument("--timezone", default="Asia/Kolkata")
     daily.add_argument("--upload", choices=("private", "unlisted", "public"))
@@ -1354,6 +1414,7 @@ def cli():
     batch_cmd.add_argument("--hq-script", action="store_true")
     batch_cmd.add_argument("--loop", action="store_true")
     batch_cmd.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
+    batch_cmd.add_argument("--threejs", action="store_true", help="Enable local Three.js explanation beats")
     batch_cmd.add_argument("--platform", choices=("draft", "both", "youtube", "instagram"), default="both")
     batch_cmd.add_argument("--delay-seconds", type=int, default=120)
     batch_cmd.add_argument("--qa-gate", action="store_true")
@@ -1362,7 +1423,9 @@ def cli():
 
 
 def run_discover_batch(args, topics, current_trends):
-    remotion_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
+    render_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
+    if getattr(args, "threejs", False):
+        render_options["use_threejs"] = True
     """Run sequential discovery, QA gating, publishing, and inter-video pacing."""
     from src.publishing import instagram_publish as instagram
     from src.publishing.queue_publish import qa_gate
@@ -1418,7 +1481,7 @@ def run_discover_batch(args, topics, current_trends):
             topic = discover_topic(
                 seconds, current_trends(), titles,
                 subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
-                requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **remotion_options,
+                requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **render_options,
                 analytics_guidance=analytics_engine.get_generation_guidance(
                     index, platform="instagram" if args.platform == "instagram" else "youtube"),
             )
@@ -1430,7 +1493,7 @@ def run_discover_batch(args, topics, current_trends):
             job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
             print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
             render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop,
-                       verify_evidence=not args.offline, **remotion_options)
+                       verify_evidence=not args.offline, **render_options)
             audio = read_json(job / "metadata.json").get("production", {}).get("audio", {}) if (
                 job / "metadata.json").is_file() else {}
             entry["music_mode"] = audio.get("music", "unknown")
@@ -1492,6 +1555,19 @@ def run_discover_batch(args, topics, current_trends):
 
 
 def run(args):
+    if args.command == "threejs-qa":
+        if args.landscape:
+            threejs_scenes.qa_frames(ROOT / "qa_frames" / "landscape", width=1920, height=1080,
+                                    cme=args.cme, quality=args.quality)
+        else:
+            directory = ROOT / "qa_frames" / ("quality" if args.quality else "")
+            threejs_scenes.qa_frames(directory, cme=args.cme, quality=args.quality)
+        return
+    if args.command == "threejs-pilot":
+        from src.pipeline.threejs_pilot import render_pilot
+
+        render_pilot()
+        return
     if args.command == "publish-both":
         from src.publishing import instagram_publish as instagram
 
@@ -1583,7 +1659,9 @@ def run(args):
         return
 
     if args.command == "generate":
-        remotion_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
+        render_options = {"enable_remotion": True} if getattr(args, "enable_remotion", False) else {}
+        if getattr(args, "threejs", False):
+            render_options["use_threejs"] = True
         if args.count > 1 and not args.discover:
             raise ValueError("--count requires --discover.")
         if args.publish_both and not args.discover:
@@ -1611,7 +1689,7 @@ def run(args):
                                            subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
                                            requests_sent=attempts, hq_script=args.hq_script, loop=args.loop,
                                            analytics_guidance=analytics_engine.get_generation_guidance(index),
-                                           **remotion_options)
+                                           **render_options)
                     style = styles[(index - 1) % len(styles)]
                     topic = discovery_treatment(topic, style)
                     if not (args.offline or args.no_auto_visuals):
@@ -1623,7 +1701,7 @@ def run(args):
                 job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
                 print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
                 render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop,
-                           verify_evidence=not args.offline, **remotion_options)
+                           verify_evidence=not args.offline, **render_options)
                 titles.insert(0, topic)
                 jobs.append(job)
             if args.publish_both:
@@ -1643,7 +1721,7 @@ def run(args):
             return
         job = new_output_batch() / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
         render_job(topic, reason, args.seconds, job, args.gemini, trends=current_trends(), planner=args.shot_planner,
-                   hq_script=args.hq_script, loop=args.loop, **remotion_options)
+                   hq_script=args.hq_script, loop=args.loop, **render_options)
         return
 
     if args.upload and (not has_token(TOKEN) or not args.channel_id or

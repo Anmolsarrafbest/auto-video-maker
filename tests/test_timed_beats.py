@@ -12,7 +12,9 @@ from src.media.hindi_captions import ass_filter, build_word_timeline
 from src.media.render import frames, place_visual, plan_video_windows
 from src.pipeline import shorts
 from src.pipeline.spark_job import parse_idea
-from src.pipeline.storyboard import MAX_VISUAL_SECONDS, resolve_visual_timeline, validate_diagram, validate_visual_beats
+from src.pipeline.storyboard import (
+    MAX_VISUAL_SECONDS, resolve_evidence_edit, resolve_visual_timeline, validate_diagram, validate_visual_beats,
+)
 from src.publishing.queue_publish import inspect_draft
 
 
@@ -21,6 +23,16 @@ def visual_beat(index, anchor, query="blue light", kind="stock_video"):
 
 
 class TimedBeatsTests(unittest.TestCase):
+    def test_reviewed_evidence_reveals_on_narration_and_clears_before_archive(self):
+        topic = next(item for item in json.loads((DATA_DIR / "topics.json").read_text(encoding="utf-8"))
+                     if item["id"] == "wright-first-flight")
+        words = [[(word, index / 2, (index + 1) / 2) for index, word in enumerate(
+            "Twelve seconds in the air for the first flight nearly a minute Years later".split())]]
+        edit = resolve_evidence_edit(topic, words, 10)
+        self.assertEqual([row["start_time"] for row in edit["rows"]], [0, 4.5])
+        self.assertEqual(edit["end_time"], 6)
+        self.assertIsNone(resolve_evidence_edit(topic, words[:0], 10))
+
     def test_subdivided_clip_keeps_source_position(self):
         topic = {"id": "discovered-light", "title": "Light bends", "category": "Physics",
                  "format": "story", "opening": "statement", "scene": "discovery", "color": "#91DFDA",

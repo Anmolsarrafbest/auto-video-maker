@@ -13,3 +13,5 @@ assets-cache/
 voiceovers/
 node_modules/
 remotion/.cache/
+threejs/dist/
+qa_frames/

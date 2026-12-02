@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,8 +34,23 @@ def overlay_command(npx, template, output, props_path):
 def render_overlay(spec, duration, *, active=False):
     if not active:
         return None
+    return _render_overlay(spec, duration, validate=True)
+
+
+def render_venus_explanation(evidence, start):
+    orbit, spin = evidence["rows"]
+    duration = evidence["end_time"] - start
+    return _render_overlay({
+        "template": "VenusMotion",
+        "duration_sec": duration,
+        "props": {"orbitDays": orbit["value"], "spinDays": spin["value"],
+                  "orbitCue": orbit["start_time"] - start, "spinCue": spin["start_time"] - start},
+    }, duration)
+
+
+def _render_overlay(spec, duration, *, validate=False):
     try:
-        graphic = validate_motion_graphic(spec)
+        graphic = validate_motion_graphic(spec) if validate else spec
         count = int(min(duration, graphic["duration_sec"]) * FPS + 1e-6)
         if count < 12:
             return None
@@ -62,7 +78,9 @@ def render_overlay(spec, duration, *, active=False):
                 props_path.write_text(payload, encoding="utf-8")
                 output = temp / "overlay.webm"
                 result = subprocess.run(overlay_command(npx, template, output, props_path), cwd=PROJECT,
-                                        capture_output=True, timeout=RENDER_TIMEOUT)
+                                        capture_output=True, timeout=RENDER_TIMEOUT,
+                                        env={**os.environ, "TMP": str(temp), "TEMP": str(temp),
+                                             "TMPDIR": str(temp)})
                 if result.returncode or not output.is_file() or not output.stat().st_size:
                     raise ValueError("Remotion did not produce an overlay")
                 output.replace(destination)

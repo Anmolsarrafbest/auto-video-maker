@@ -446,5 +446,33 @@
       "#science",
       "#nature"
     ]
+  },
+  {
+    "date": "2026-12-02",
+    "title": "Why Didn't Voyager Melt in a 50,000 K Wall of Fire?",
+    "topic_id": "voyager-wall-of-fire-3d",
+    "youtube_url": "https://youtu.be/6Sa_3ujg1JU",
+    "instagram_url": "https://www.instagram.com/reel/DgbywDpxJXP/",
+    "qa_warnings": [],
+    "performance_id": "af30470c03ddb8258e177b4b",
+    "video_id": "6Sa_3ujg1JU",
+    "youtube_hashtags": [
+      "#space",
+      "#voyager",
+      "#nasa",
+      "#physics",
+      "#scienceshorts"
+    ],
+    "yt_published_at": "2026-12-02T05:22:04.759184+00:00",
+    "published_at": "2026-12-02T05:22:04.759184+00:00",
+    "ig_media_id": "17909360931350565",
+    "ig_published_at": "2026-12-02T05:22:58.724639+00:00",
+    "instagram_hashtags": [
+      "#voyager1",
+      "#space",
+      "#voyager",
+      "#nasa",
+      "#physics"
+    ]
   }
 ]

@@ -1,0 +1,30 @@
+name: Set up Three.js
+description: Prepare cached CPU Chromium rendering dependencies
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: '20'
+    - name: Cache Node dependencies and Chromium
+      id: dependencies
+      uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+      with:
+        path: |
+          threejs/node_modules
+          ~/.cache/ms-playwright
+        key: threejs-node20-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('threejs/package-lock.json') }}
+    - name: Cache compiled scene bundles
+      uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+      with:
+        path: |
+          threejs/dist
+          assets-cache/threejs/builds
+        key: threejs-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('threejs/package-lock.json', 'threejs/src/**', 'threejs/capture.mjs', 'threejs/index.html', 'threejs/vite.config.js') }}
+    - name: Install locked Node dependencies
+      if: steps.dependencies.outputs.cache-hit != 'true'
+      shell: bash
+      run: npm ci --prefix threejs --no-audit --no-fund
+    - name: Prepare Playwright Chromium and OS libraries
+      shell: bash
+      run: npm exec --prefix threejs -- playwright install --with-deps chromium

@@ -150,6 +150,7 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Render a draft using local assets only")
     parser.add_argument("--no-auto-visuals", action="store_true", help="Use cached visuals only")
     parser.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
+    parser.add_argument("--threejs", action="store_true", help="Enable local Three.js explanation beats")
     args = parser.parse_args()
     if args.offline and args.mode not in {"validate", "draft"}:
         parser.error("--offline supports validate and draft modes.")
@@ -167,6 +168,7 @@ def main():
             if not (args.offline or args.no_auto_visuals):
                 visuals.cache_storyboard(topic)
             shorts.render_job(topic, "Spark idea", seconds, job, enable_remotion=args.enable_remotion,
+                              **({"use_threejs": True} if args.threejs else {}),
                               verify_evidence=True)
             if args.mode != "draft":
                 publish(job, topic, args.mode)

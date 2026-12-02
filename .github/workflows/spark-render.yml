@@ -19,12 +19,14 @@ jobs:
   render:
     if: vars.SPARK_RENDER_ENABLED == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     permissions:
       contents: write
     env:
       USE_LOCAL_GPU: ${{ vars.USE_LOCAL_GPU || 'false' }}
       SHORTS_FPS: ${{ vars.SHORTS_FPS || '30' }}
+      ENABLE_THREEJS: ${{ vars.ENABLE_THREEJS || 'false' }}
+      THREEJS_GL_BACKEND: swiftshader
       SHORTS_KOKORO_VOICE: ${{ vars.SHORTS_KOKORO_VOICE || 'auto' }}
       ENABLE_PEXELS: ${{ vars.ENABLE_PEXELS || 'false' }}
     steps:
@@ -36,6 +38,9 @@ jobs:
           python-version: '3.12'
       - name: Validate the idea
         run: python -m pip install -r requirements.txt "kokoro-onnx>=0.4.7,<1" && python -m src.pipeline.spark_job --mode validate
+      - name: Set up Three.js
+        if: env.ENABLE_THREEJS == 'true'
+        uses: ./.github/actions/setup-threejs
       - name: Prepare local voices and captions
         run: |
           if [ -n "$SHORTS_KOKORO_VOICE" ]; then

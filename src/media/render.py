@@ -18,13 +18,13 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from src.core.local_secrets import secret
 from src.core.paths import ASSETS_DIR
-from src.media import footage, remotion_overlays
+from src.media import footage, remotion_overlays, threejs_scenes
 from src.media.audio_master import master
-from src.media.hindi_captions import ass_filter, build_word_timeline, topic_badge
+from src.media.hindi_captions import ass_filter, build_word_timeline, cue_timestamp, topic_badge
 from src.media.local_voices import windows_pcm
 from src.media.visuals import keywords
 from src.pipeline.production import HINDI, INDIAN_ENGLISH, SCORES, treatment
-from src.pipeline.storyboard import CLIPS, MIN_DURATION_SEC, episode, resolve_visual_timeline
+from src.pipeline.storyboard import CLIPS, MIN_DURATION_SEC, episode, resolve_evidence_edit, resolve_visual_timeline
 
 WIDTH, HEIGHT = 720, 1280
 OUTPUT_SIZE = (1080, 1920)
@@ -239,6 +239,36 @@ class NativeOverlay:
     def ellipse(self, coords, *, outline, width=1):
         self.draw.ellipse(native_coordinates(coords), outline=outline,
                           width=round(width * OUTPUT_SIZE[0] / WIDTH))
+
+
+def draw_evidence_edit(draw, edit, time, accent, *, comparison=True):
+    """Keep a subject marker across cuts and reveal the comparison with the narration."""
+    draw.rounded_rectangle((487, 124, 645, 173), radius=16, fill="#101A2B", outline=accent)
+    if edit["symbol"] == "planet":
+        draw.ellipse((502, 140, 520, 158), outline=accent, width=2)
+        draw.line(((499, 155), (523, 144)), fill=accent, width=2)
+    else:
+        draw.line(((499, 151), (523, 151)), fill=accent, width=2)
+        draw.line(((511, 141), (511, 159)), fill=accent, width=2)
+        draw.line(((507, 159), (515, 159)), fill=accent, width=2)
+    draw.text((530, 149), edit["anchor_label"], font=native_font(13, True), fill=accent, anchor="lm")
+    if not comparison or time < edit["rows"][0]["start_time"] or time >= edit["end_time"]:
+        return
+    draw.rounded_rectangle((74, 193, 646, 321), radius=16, fill="#101A2B", outline="#33455C")
+    draw.text((93, 214), edit["heading"], font=native_font(14, True), fill="#F7F3EA", anchor="lm")
+    draw.text((625, 214), edit["source_label"], font=native_font(11, True), fill=accent, anchor="rm")
+    maximum = max(row["value"] for row in edit["rows"])
+    for index, row in enumerate(edit["rows"]):
+        if time < row["start_time"]:
+            continue
+        y = 249 + 41 * index
+        progress = ease_cubic((time - row["start_time"]) / .35)
+        draw.text((93, y), row["label"], font=native_font(18, True), fill="#F7F3EA", anchor="lm")
+        draw.rounded_rectangle((237, y - 5, 536, y + 5), radius=5, fill="#283850")
+        width = round(299 * row["value"] / maximum * progress)
+        if width:
+            draw.rounded_rectangle((237, y - 5, 237 + width, y + 5), radius=5, fill=accent)
+        draw.text((625, y), f'{row["value"]} {edit["unit"]}', font=native_font(20, True), fill=accent, anchor="rm")
 
 
 def place_visual(shot, position, time, *, portrait=False, full_bleed=False):
@@ -488,7 +518,9 @@ def discovery_canvas(style, base, accent, time, label, phase, icon=None):
 
 def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(),
            *, visual_timeline=(), storyboard=None, load_visual=None, load_diagram=None, icon=None, credit_icon=None,
-           animate_flux=None, transition_frames=None, ffmpeg_overlays=False, archive_counts=None):
+           animate_flux=None, transition_frames=None, ffmpeg_overlays=False, archive_counts=None,
+               evidence_edit=None, remotion_explanation=False, fps=None):
+    fps = FPS if fps is None else fps
     accent = ImageColor.getrgb(topic["color"])
     theme = treatment(topic)["theme"]
     base, _, border, caption_fill, radius = PALETTES[theme]
@@ -516,7 +548,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
     contextual_clip = bool(clip and CLIPS.get(topic["id"], {}).get("start_on_last_line"))
     clip_start = timings[-1][0] if contextual_clip else 0
     coordinate_scale = OUTPUT_SIZE[0] / WIDTH
-    discovery_style = topic.get("discovery_style") if visual_timeline else None
+    discovery_style = (topic.get("discovery_style") or "field-notes") if visual_timeline else None
     storyboard = storyboard or {}
     shot_starts = [segment["start_time"] for segment in visual_timeline]
     card_styles = ("field-notes", "waveform", "cut-paper", "spotlight", "grid")
@@ -562,18 +594,28 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             source_end = min(record.get("window_end", float("inf")), offset + segment["end_time"] - origin)
             source = None
             if "stream" in record:
-                frame_time = time if time < segment["end_time"] else (math.ceil(segment["end_time"] * FPS) - 1) / FPS
+                frame_time = time if time < segment["end_time"] else (math.ceil(segment["end_time"] * fps) - 1) / fps
                 source = record["stream"].frame_at(max(0, frame_time - origin))
+                if record.get("hold_last"):
+                    if source is None:
+                        source = record.get("last_source")
+                    else:
+                        record["last_source"] = source
             elif record.get("images"):
-                source = record["images"][min(len(record["images"]) - 1, int(max(0, time - origin) * FPS))]
+                source = record["images"][min(len(record["images"]) - 1, int(max(0, time - origin) * fps))]
             if source is not None:
-                segment["rendered_as"] = "video"
+                segment["rendered_as"] = "threejs" if record.get("threejs_template") else "video"
+                if record.get("threejs_template"):
+                    segment["threejs_template"] = record["threejs_template"]
                 segment["source_start_time"] = round(source_start, 6)
                 segment["source_end_time"] = round(source_end, 6)
                 if time < segment["end_time"]:
-                    segment["last_moving_frame"] = max(segment.get("last_moving_frame", -1), round(time * FPS))
+                    segment["last_moving_frame"] = max(segment.get("last_moving_frame", -1), round(time * fps))
                 segment["visual_provider"] = record.get("provider", "video")
                 segment["full_bleed"] = True
+                if record.get("threejs_template"):
+                    segment["source_fps"] = fps
+                    return source, None
                 return place_visual(source, (0, 0), time, portrait=True, full_bleed=True), record.get("context_label")
             record, classification = None, ""
         if use_diagram:
@@ -613,7 +655,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         shot = None
         if animate_flux and record and record.get("provider") == "cloudflare_flux":
             if motion_paths := animate_flux(record["path"], slot, duration, move):
-                frame = min(len(motion_paths) - 1, max(0, round(elapsed * FPS)))
+                frame = min(len(motion_paths) - 1, max(0, round(elapsed * fps)))
                 with Image.open(motion_paths[frame]) as animated:
                     shot = animated.convert("RGB")
         if shot is None:
@@ -622,16 +664,16 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         return (place_visual(shot, (0, 0), time, portrait=True, full_bleed=True),
                 record.get("context_label") if record else None)
 
-    total_frames = max(1, round(seconds * FPS))
+    total_frames = max(1, round(seconds * fps))
     transition_slot, window, outgoing_context = None, [], None
     for index in range(total_frames):
-        time = index / FPS
+        time = index / fps
         recap = time >= recap_start
         replay = topic["id"] == "rainbow-split" and bool(diagram) and outro - recap_start >= 2.4 and recap
         replay_progress = min(1, max(0, (time - recap_start) / max(.1, outro - recap_start)))
         part = max(0, bisect_right(starts, time) - 1)
         beat = int(plan[part][0] == "answer")
-        show_clip = (bool(clip) and clip_start <= time < clip_start + len(clip) / FPS
+        show_clip = (bool(clip) and clip_start <= time < clip_start + len(clip) / fps
                      and (contextual_clip or time < archive_duration))
         archive_shot = show_clip or (photograph is not None and time < archive_duration)
         opacity = (ease_cubic((time - clip_start) / .45) if contextual_clip and show_clip
@@ -645,13 +687,13 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             transition = min(.24, (active_segment["end_time"] - active_segment["start_time"]) / 2)
             blend = ease_cubic((time - shot_starts[slot]) / transition)
             if slot and blend < 1 and visual_timeline[slot - 1]["beat_id"] != active_segment["beat_id"]:
-                first = math.ceil(shot_starts[slot] * FPS)
+                first = math.ceil(shot_starts[slot] * fps)
                 if transition_frames and transition_slot != slot:
                     transition_slot = slot
-                    count = math.ceil((shot_starts[slot] + transition) * FPS) - first
+                    count = math.ceil((shot_starts[slot] + transition) * fps) - first
                     outgoing, outgoing_context = discovery_shot(slot - 1, shot_starts[slot])
                     if count > 1:
-                        inputs = (discovery_shot(slot, (first + step) / FPS)[0] for step in range(count))
+                        inputs = (discovery_shot(slot, (first + step) / fps)[0] for step in range(count))
                         window = transition_frames(outgoing, inputs, count, slot)
                     else:
                         window = []
@@ -664,8 +706,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
                     active_segment, visual_context = visual_timeline[slot - 1], outgoing_context
             elif window:
                 window = []
-        elif opacity < 1 and diagram and beat:
-            diagram_frame = min(len(diagram) - 1, max(0, round((time - reveal) * FPS)))
+        elif opacity < 1 and diagram and beat and not evidence_edit:
+            diagram_frame = min(len(diagram) - 1, max(0, round((time - reveal) * fps)))
             if replay:
                 diagram_frame = round(replay_progress * (len(diagram) - 1))
             shot = camera_shot(diagram[diagram_frame], native_size(WIDTH, 456),
@@ -696,7 +738,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
                 img = place_visual(shot, native_size(0, 306), time)
         if archive_shot:
             if show_clip:
-                frame = min(len(clip) - 1, int((time - clip_start) * FPS + 1e-7))
+                frame = min(len(clip) - 1, int((time - clip_start) * fps + 1e-7))
                 source = clip[frame]
             else:
                 source = photograph
@@ -705,23 +747,26 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             shot = camera_shot(source, size, time, archive_duration, zoom=.08)
             archive_canvas = place_visual(shot, native_size(0, 310), time, portrait=portrait)
             img = archive_canvas if opacity == 1 else Image.blend(img, archive_canvas, opacity)
-        if archive_counts is not None and show_clip and opacity >= .5 and time - clip_start < len(clip) / FPS:
+        if archive_counts is not None and show_clip and opacity >= .5 and time - clip_start < len(clip) / fps:
             archive_counts.append(time)
         elif (active_segment and active_segment.get("rendered_as") == "video"
               and index <= active_segment.get("last_moving_frame", -1)
               and time < active_segment.get("source_end_time", float("inf"))
               - active_segment.get("source_start_time", 0) + active_segment["start_time"]):
-            active_segment["actual_video_clip_sec"] = active_segment.get("actual_video_clip_sec", 0) + 1 / FPS
+            active_segment["actual_video_clip_sec"] = active_segment.get("actual_video_clip_sec", 0) + 1 / fps
             if archive_counts is not None:
                 archive_counts.append(time)
         draw = NativeOverlay(img)
-        if not hindi:
+        if not hindi and (not active_segment or active_segment.get("rendered_as") != "threejs"):
             draw.rounded_rectangle((52, 124, 86 + badge_width, 173), radius=20, fill="#101A2B", outline=accent)
             draw.text((69, 149), badge, font=badge_font, fill=accent, anchor="lm")
+        if evidence_edit:
+            draw_evidence_edit(draw, evidence_edit, time, accent, comparison=not remotion_explanation)
         if visual_context:
             draw.text((360, 748), visual_context, font=label_font,
                       fill="#F7F3EA", anchor="mm", stroke_width=2, stroke_fill="#121827")
         if (active_segment and active_segment["rendered_as"] != "callout_card"
+                and active_segment["rendered_as"] != "threejs"
                 and active_segment.get("callout_stat") and not active_segment.get("stat_callout")
                 and not active_segment.get("rendered_motion_graphic")):
             draw.text((360, 232), active_segment["callout_stat"], font=takeaway_font,
@@ -729,7 +774,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         if contextual_clip and show_clip and opacity > .5:
             draw.text((360, 748), CLIPS[topic["id"]]["label"], font=label_font,
                       fill="#F7F3EA", anchor="mm", stroke_width=2, stroke_fill="#121827")
-        if beat and not discovery_style and not recap and not hindi and not (archive_shot and (clip or photograph is not None)):
+        if (beat and not discovery_style and not recap and not hindi and not evidence_edit
+                and not (archive_shot and (clip or photograph is not None))):
             label = topic["labels"][1]
             draw.text((348, 710), label, font=label_font if label_font.getlength(label) < 825 else native_font(20, True),
                       fill=accent, anchor="mm", stroke_width=2, stroke_fill="#121827")
@@ -739,7 +785,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
         if recap:
             takeaway = topic["labels"][1]
             if replay:
-                step = bisect_right((1.4, 2.2), diagram_frame / FPS)
+                step = bisect_right((1.4, 2.2), diagram_frame / fps)
                 takeaway = recap_steps[step]
             caption = wrap(takeaway, face, 789)
         if caption:
@@ -953,8 +999,9 @@ def plan_video_windows(storyboard, timeline, duration_for):
     return planned
 
 
-def flux_motion_filter(count, move):
+def flux_motion_filter(count, move, *, fps=None):
     """Render a single still to full-length subpixel Ken Burns frames."""
+    fps = FPS if fps is None else fps
     width, height = OUTPUT_SIZE
     position = f"on/{max(1, count - 1)}"
     ease = f"({position})*({position})*(3-2*({position}))"
@@ -964,17 +1011,18 @@ def flux_motion_filter(count, move):
         f"scale={width * 2}:{height * 2}:force_original_aspect_ratio=increase,"
         f"crop={width * 2}:{height * 2},"
         f"zoompan=z='{zoom}':x='(iw-iw/zoom)*({x})':y='(ih-ih/zoom)*({y})':"
-        f"d={count}:s={width}x{height}:fps={FPS},setsar=1"
+        f"d={count}:s={width}x{height}:fps={fps},setsar=1"
     )
 
 
-def render_flux_motion(ffmpeg, image, scratch, slot, duration, move):
+def render_flux_motion(ffmpeg, image, scratch, slot, duration, move, *, fps=None):
+    fps = FPS if fps is None else fps
     directory = scratch / f"flux-motion-{slot}"
     directory.mkdir(exist_ok=True)
-    count = max(2, math.ceil(duration * FPS) + 1)
+    count = max(2, math.ceil(duration * fps) + 1)
     result = subprocess.run(
         [ffmpeg, "-v", "error", "-y", "-filter_threads", "2", "-i", str(image),
-         "-vf", flux_motion_filter(count, move), "-frames:v", str(count), "-q:v", "3",
+         "-vf", flux_motion_filter(count, move, fps=fps), "-frames:v", str(count), "-q:v", "3",
          "-threads:v", "2", str(directory / "%04d.jpg")],
         capture_output=True,
     )
@@ -982,8 +1030,9 @@ def render_flux_motion(ffmpeg, image, scratch, slot, duration, move):
     return paths if result.returncode == 0 and len(paths) == count else ()
 
 
-def xfade_frames(ffmpeg, outgoing, incoming, count, slot, scratch):
+def xfade_frames(ffmpeg, outgoing, incoming, count, slot, scratch, *, fps=None):
     """Compose just the overlap, so narration timestamps and total runtime stay fixed."""
+    fps = FPS if fps is None else fps
     width, height = OUTPUT_SIZE
     transition = ("fade", "smoothleft", "dissolve")[(slot - 1) % 3]
     with TemporaryDirectory(dir=scratch, prefix="xfade-") as folder:
@@ -994,11 +1043,11 @@ def xfade_frames(ffmpeg, outgoing, incoming, count, slot, scratch):
             for image in incoming:
                 stream.write(image.tobytes())
         result = subprocess.run(
-            [ffmpeg, "-v", "error", "-filter_complex_threads", "2", "-loop", "1", "-framerate", str(FPS),
+            [ffmpeg, "-v", "error", "-filter_complex_threads", "2", "-loop", "1", "-framerate", str(fps),
              "-i", still, "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{width}x{height}",
-             "-framerate", str(FPS), "-i", incoming_path, "-filter_complex",
+             "-framerate", str(fps), "-i", incoming_path, "-filter_complex",
              f"[0:v]format=yuv444p,setsar=1[a];[1:v]format=yuv444p,setsar=1[b];"
-             f"[a][b]xfade=transition={transition}:duration={(count - 1) / FPS:.6f}:offset=0",
+             f"[a][b]xfade=transition={transition}:duration={(count - 1) / fps:.6f}:offset=0",
              "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "-threads:v", "1", "-"],
             capture_output=True,
         )
@@ -1032,7 +1081,7 @@ def prepare_motion_layers(ffmpeg, topic, timeline, storyboard, seconds, *, remot
     alpha_folder = (OVERLAY_DIR / "alpha").resolve()
     for segment in source:
         key = segment["beat_id"]
-        if key in used_beats or len(layers) == 2:
+        if key in used_beats or len(layers) == 2 or storyboard.get(key, {}).get("threejs_template"):
             continue
         start, end = segment["start_time"], min(segment["end_time"], cutoff)
         if end - start < .4:
@@ -1079,10 +1128,12 @@ def motion_layer_inputs(layers):
     return args
 
 
-def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=False, layers=()):
+def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=False, layers=(), fps=None,
+                          bt709=False):
+    fps = FPS if fps is None else fps
     width, height = OUTPUT_SIZE
     accent = "%02x%02x%02x" % ImageColor.getrgb(color)
-    total = max(2, round(seconds * FPS))
+    total = max(2, round(seconds * fps))
     filters = []
     base_stream = "0:v"
     for index, layer in enumerate(layers, 2):
@@ -1107,14 +1158,15 @@ def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=F
             ))
         base_stream = composed
     filters.extend([
-        f"color=c=0x{accent}:s={width}x6:r={FPS}:d={seconds}[progress]",
+        f"color=c=0x{accent}:s={width}x6:r={fps}:d={seconds}[progress]",
         f"[{base_stream}]drawbox=x=0:y=ih-6:w=iw:h=6:c=0x121827:t=fill[track]",
         f"[track][progress]overlay=x='-w+w*clip((n-1)/{total - 1},0,1)':y=H-h:"
         "eval=frame:shortest=1[overlaid]",
     ])
     overlays = []
     seen = set()
-    covered = {segment["beat_id"] for segment in timeline if segment.get("rendered_motion_graphic")}
+    covered = {segment["beat_id"] for segment in timeline
+               if segment.get("rendered_motion_graphic") or "threejs_cue_time_seconds" in segment}
     for segment in timeline:
         stat = segment.get("stat_callout")
         key = segment["beat_id"]
@@ -1148,7 +1200,9 @@ def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=F
                 font_arg = f"fontfile={local_font.name}:"
             overlays.append(f"drawtext={font_arg}textfile={name}:expansion=none:x=76:y={y}:"
                             f"fontsize={size}:fontcolor={fill}:{alpha}:{enable}")
-    filters.append("[overlaid]" + ",".join([*overlays, captions]) + "[finished]")
+    grade = ["scale=in_color_matrix=bt601:out_color_matrix=bt709", "format=yuv420p",
+             threejs_scenes.REC709_TAGS] if bt709 else []
+    filters.append("[overlaid]" + ",".join([*overlays, captions, *grade]) + "[finished]")
     return ";".join(filters)
 
 
@@ -1161,7 +1215,11 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     ffmpeg = os.getenv("SHORTS_FFMPEG") or imageio_ffmpeg.get_ffmpeg_exe()
     visual_credits = []
     credited = set()
-    storyboard = storyboard or {}
+    storyboard = dict(storyboard or {})
+    threejs_enabled = threejs_scenes.enabled(bool(topic.get("enable_threejs")))
+    has_cgi = threejs_enabled and any(beat.get("visual_mode") == "threejs"
+                                     for beat in topic.get("discovery", {}).get("beats", ()))
+    fps = threejs_scenes.CGI_FPS if has_cgi else FPS
 
     def credit(record, shot):
         key = (record["source"], shot)
@@ -1188,7 +1246,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 duration = record.get("window_end", offset + 4) - offset
                 if len(readers) >= 2:
                     readers.pop(next(iter(readers))).close()
-                reader = footage.ClipFrames(ffmpeg, record["path"], FPS, offset, duration)
+                reader = footage.ClipFrames(ffmpeg, record["path"], fps, offset, duration)
                 try:
                     if reader.frame_at(0) is None:
                         raise ValueError("Empty clip")
@@ -1222,10 +1280,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 icon_mask.thumbnail((220, 220), Image.Resampling.LANCZOS)
         except (ImportError, OSError, ValueError, RuntimeError):
             print("Could not rasterize the cached topic icon; using motion graphics.")
-    clip = footage.decode(ffmpeg, topic["id"], FPS) if use_clip else ()
+    clip = footage.decode(ffmpeg, topic["id"], fps) if use_clip else ()
     if visual:
         if visual["kind"] == "video":
-            clip = footage.decode_frames(ffmpeg, visual["path"], FPS,
+            clip = footage.decode_frames(ffmpeg, visual["path"], fps,
                                          portrait=footage.is_portrait(ffmpeg, visual["path"]))
             if not clip:
                 raise ValueError("The selected stock clip could not be decoded.")
@@ -1234,20 +1292,59 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
         credit(visual, "archive")
     if use_clip and not clip:
         raise ValueError("The reviewed footage did not decode. Check the cached file.")
+    plan = spoken_plan(topic, beats)
+    print("Aligning captions to narration.", flush=True)
+    word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
+    _, outro = motion_cues(topic, beats, timings, seconds)
+    evidence_edit = resolve_evidence_edit(topic, word_lines, outro)
     diagram, render_template = (), None
     if find_spec("manim") is not None:
         try:
             from src.media.manim_diagrams import DIAGRAMS, render_diagram, render_template
 
             diagram_id = topic["id"].removeprefix("discovered-").removeprefix("spark-")
-            if diagram_id in DIAGRAMS:
-                diagram = footage.decode_frames(ffmpeg, render_diagram(diagram_id, wav_path.parent, FPS), FPS)
+            if diagram_id in DIAGRAMS and not evidence_edit:
+                diagram = footage.decode_frames(ffmpeg, render_diagram(diagram_id, wav_path.parent, fps), fps)
         except (ImportError, OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
             print(f"Manim unavailable for the curated insert ({type(error).__name__}); using graphics.")
-    plan = spoken_plan(topic, beats)
-    print("Aligning captions to narration.", flush=True)
-    word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
     visual_timeline = resolve_visual_timeline(topic, word_lines, plan, timings, seconds)
+    for segment in visual_timeline:
+        if segment.get("desired_threejs_subject") or segment.get("desired_threejs_effect"):
+            anchor = segment["anchor_time"]
+            segment["threejs_request_narration"] = next(
+                (text for (_, text, _), (start, end) in zip(plan, timings) if start - 1e-6 <= anchor <= end),
+                segment["anchor_text"],
+            )
+    if has_cgi:
+        spans = {}
+        for segment in visual_timeline:
+            if segment.get("visual_mode") != "threejs":
+                continue
+            key = segment["beat_id"]
+            spans.setdefault(key, [segment, segment["end_time"]])[1] = segment["end_time"]
+        for key, (segment, end) in spans.items():
+            spec = segment["threejs_spec"]
+            start = segment["start_time"]
+            end = min(end, outro)
+            duration = end - start
+            if duration <= 0:
+                continue
+            cue = cue_timestamp(word_lines, spec["cue_word"], start, end)
+            if cue is None:
+                segment["threejs_fallback_reason"] = "cue unavailable in rendered narration"
+                continue
+            path = threejs_scenes.render_threejs_beat(spec, duration, width=OUTPUT_SIZE[0],
+                                                      height=OUTPUT_SIZE[1], fps=fps, cue_time=max(0, cue - start))
+            if path:
+                segment["threejs_cue_time_seconds"] = cue
+                storyboard[key] = {
+                    "kind": "video", "path": path, "provider": "threejs", "threejs_template": spec["template"],
+                    "credit": f'Auto Video Maker · procedural {spec["template"].replace("_", " ")}',
+                    "source": topic["source"], "synthetic": True, "automatic": True, "hold_last": True,
+                    **({"fallback_asset": storyboard[key]} if key in storyboard else {}),
+                }
+            else:
+                segment["threejs_fallback_reason"] = "scene renderer unavailable"
     storyboard = plan_video_windows(
         storyboard, visual_timeline, lambda path: footage.video_duration(ffmpeg, path))
     specs = {item["beat_id"]: item["diagram"] for item in visual_timeline if item.get("diagram")}
@@ -1274,23 +1371,35 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     theme = treatment(topic)["soundtrack"]
     mastered, audio = master(ffmpeg, wav_path, seconds, topic, theme, SCORES[theme],
                              motion_cues(topic, beats, timings, seconds), visual_timeline=visual_timeline)
-    layers = prepare_motion_layers(ffmpeg, topic, visual_timeline, storyboard, seconds,
-                                   remotion=remotion_overlays.enabled(bool(topic.get("enable_remotion"))))
+    remotion = remotion_overlays.enabled(bool(topic.get("enable_remotion")))
+    explanation = None
+    if remotion and topic["id"] == "venus-spin" and evidence_edit and len(evidence_edit["rows"]) == 2:
+        explanation_start = max(0, evidence_edit["rows"][0]["start_time"] - .35)
+        explanation = remotion_overlays.render_venus_explanation(evidence_edit, explanation_start)
+    if explanation:
+        layers = [{"kind": "alpha", "path": explanation, "decoder": "libvpx",
+                   "start": explanation_start, "end": evidence_edit["end_time"]}]
+    else:
+        layers = prepare_motion_layers(ffmpeg, topic, visual_timeline, storyboard, seconds, remotion=remotion)
     graphics_filter = motion_overlay_filter(wav_path.parent, visual_timeline, seconds, topic["color"],
-                                            caption_filter, loop=bool(topic.get("loop")), layers=layers)
+                                            caption_filter, loop=bool(topic.get("loop")), layers=layers, fps=fps,
+                                            bt709=has_cgi)
 
     @lru_cache(maxsize=None)
     def animate_flux(path, slot, duration, move):
-        return render_flux_motion(ffmpeg, path, wav_path.parent, slot, duration, move)
+        return render_flux_motion(ffmpeg, path, wav_path.parent, slot, duration, move, fps=fps)
 
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-filter_complex_threads", "2",
            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{OUTPUT_SIZE[0]}x{OUTPUT_SIZE[1]}",
-           "-framerate", str(FPS), "-i", "-", "-i", str(mastered), *motion_layer_inputs(layers),
+           "-framerate", str(fps), "-i", "-", "-i", str(mastered), *motion_layer_inputs(layers),
            "-filter_complex", graphics_filter,
-           "-map", "[finished]", "-map", "1:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
-           "-pix_fmt", "yuv420p", "-threads:v", "4", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
+           "-map", "[finished]", "-map", "1:a", "-c:v", "libx264", "-preset", "fast" if has_cgi else "veryfast",
+           "-crf", "15" if has_cgi else "19",
+           "-pix_fmt", "yuv420p",
+           *(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if has_cgi else []),
+           "-threads:v", "4", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
            "-movflags", "+faststart", "-t", str(seconds), str(destination)]
-    print(f"Encoding {seconds:g}s of video at {FPS} fps on CPU.", flush=True)
+    print(f"Encoding {seconds:g}s of video at {fps} fps on CPU.", flush=True)
     archive_counts = []
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, cwd=wav_path.parent) as process:
         try:
@@ -1298,9 +1407,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                             visual_timeline=visual_timeline, storyboard=storyboard, load_visual=load_visual,
                             load_diagram=load_diagram, animate_flux=animate_flux, ffmpeg_overlays=True,
                             transition_frames=lambda outgoing, incoming, count, slot: xfade_frames(
-                                ffmpeg, outgoing, incoming, count, slot, wav_path.parent),
-                            icon=icon_mask, credit_icon=lambda: credit(icon, "fallback"), archive_counts=archive_counts)
-            milestones = {round(seconds * FPS * step / 4): step * 25 for step in (1, 2, 3)}
+                                ffmpeg, outgoing, incoming, count, slot, wav_path.parent, fps=fps),
+                            icon=icon_mask, credit_icon=lambda: credit(icon, "fallback"), archive_counts=archive_counts,
+                            evidence_edit=evidence_edit, remotion_explanation=bool(explanation), fps=fps)
+            milestones = {round(seconds * fps * step / 4): step * 25 for step in (1, 2, 3)}
             for index, image in enumerate(images, 1):
                 process.stdin.write(image.tobytes())
                 if index in milestones:
@@ -1319,17 +1429,20 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     used_manim = bool(diagram or any(item.get("diagram_template") for item in visual_timeline))
     explanation_start = next((start for (role, _, _), (start, _) in zip(plan, timings) if role == "answer"), 0)
     explanation_end = timings[-1][1]
-    total_video = len(archive_counts) / FPS
-    explanation_video = sum(explanation_start <= time < explanation_end for time in archive_counts) / FPS
+    total_video = len(archive_counts) / fps
+    explanation_video = sum(explanation_start <= time < explanation_end for time in archive_counts) / fps
     for item in visual_timeline:
         item.pop("last_moving_frame", None)
         if "actual_video_clip_sec" in item:
             item["actual_video_clip_sec"] = round(item["actual_video_clip_sec"], 3)
-    return {"diagram_renderer": "manim" if used_manim else "pillow", "caption_timing": caption_timing,
-            "resolution": list(OUTPUT_SIZE), "fps": FPS, "audio": audio, "visual_credits": visual_credits,
+    return {"diagram_renderer": "remotion" if explanation else ("manim" if used_manim else "pillow"),
+            "caption_timing": caption_timing,
+            **({"evidence_edit": evidence_edit} if evidence_edit else {}),
+            "resolution": list(OUTPUT_SIZE), "fps": fps, "audio": audio, "visual_credits": visual_credits,
+            **({"threejs_master_profile": threejs_scenes.ENCODE_PROFILE} if has_cgi else {}),
             "visual_timeline": visual_timeline, "actual_video_clip_sec": round(total_video, 3),
             "actual_video_clip_pct": round(100 * total_video / seconds, 2),
             "explanation_video_clip_sec": round(explanation_video, 3),
             "explanation_video_clip_pct": round(100 * explanation_video /
-                                               max(1 / FPS, explanation_end - explanation_start), 2),
+                                               max(1 / fps, explanation_end - explanation_start), 2),
             **({"motion_overlays": [layer["path"].name for layer in layers]} if layers else {})}

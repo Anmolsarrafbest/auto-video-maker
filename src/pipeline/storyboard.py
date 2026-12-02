@@ -11,6 +11,91 @@ DURATIONS = (10, 12, 15, 18, 20, 25)
 DISCOVERY_DURATIONS = range(MIN_DURATION_SEC, MAX_DURATION_SEC + 1)
 VISUAL_TYPES = ("archival", "stock_video", "diagram", "callout_card", "3d_render")
 MOTION_TEMPLATES = ("StatCard", "ComparisonChart", "HookTitle")
+THREEJS_TEMPLATES = ("space_flyby", "orbital_mechanism", "micro_physics", "cutaway_diagram", "telemetry_card")
+THREEJS_SUBJECTS = ("sun", "earth", "spacecraft", "planet", "atom", "cell", "wave", "terrain")
+THREEJS_EFFECTS = ("eruption_arc", "stream_flow", "collision_shock", "radial_pulse", "split_apart",
+                   "heat_cool_shift", "orbit_highlight", "camera_punch", "counter_pop")
+
+
+def threejs_name(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z][a-zA-Z _-]{0,47}", value.strip()):
+        raise ValueError("Three.js registry names must be short plain words.")
+    return re.sub(r"[ _-]+", "_", value.strip().lower())
+
+
+def validate_threejs_spec(spec, *, require_effect=False):
+    if not isinstance(spec, dict) or spec.get("template") not in THREEJS_TEMPLATES:
+        raise ValueError("Unsupported Three.js template.")
+    template = spec["template"]
+    props = spec.get("props")
+    if not isinstance(props, dict) or props.keys() - {"title", "subject", "labels", "speed", "density", "values", "unit"}:
+        raise ValueError("Invalid Three.js props.")
+    if spec.keys() - {"template", "props", "subject", "effect", "cue_word", "camera_punch"}:
+        raise ValueError("Unexpected Three.js scene fields.")
+
+    def label(value, limit, *, optional=False):
+        if not isinstance(value, str) or not value.isprintable() and value != "":
+            raise ValueError("Three.js text must be printable.")
+        value = value.strip()
+        if not (0 if optional else 1) <= len(value) <= limit:
+            raise ValueError("Three.js text exceeds its allowed length.")
+        return value
+
+    labels = props.get("labels", [])
+    if not isinstance(labels, list) or len(labels) > (3 if template == "cutaway_diagram" else 2):
+        raise ValueError("Too many Three.js labels.")
+    clean = {"title": label(props.get("title"), 42), "subject": label(props.get("subject", ""), 66, optional=True),
+             "labels": [label(value, 24) for value in labels]}
+    for field, low, high in (("speed", .25, 2), ("density", .25, 1.6)):
+        value = props.get(field, 1)
+        if type(value) not in (int, float) or not low <= value <= high:
+            raise ValueError(f"Three.js {field} must be between {low} and {high}.")
+        clean[field] = value
+    values = props.get("values", [])
+    if (not isinstance(values, list) or len(values) > 2 or
+            any(type(value) not in (int, float) or not -1e9 <= value <= 1e9 for value in values) or
+            (template == "telemetry_card" and (not values or len(values) != len(labels))) or
+            (template != "telemetry_card" and values)):
+        raise ValueError("Three.js telemetry requires one sourced value per label.")
+    clean["values"] = values
+    clean["unit"] = label(props.get("unit", ""), 8, optional=True)
+    result = {"template": template, "props": clean}
+    if require_effect or any(key in spec for key in ("subject", "effect", "cue_word", "camera_punch")):
+        subject, effect = (threejs_name(spec.get(key)) for key in ("subject", "effect"))
+        cue_word = label(spec.get("cue_word"), 50)
+        punch = spec.get("camera_punch", False)
+        if subject not in THREEJS_SUBJECTS or effect not in THREEJS_EFFECTS:
+            raise ValueError("Three.js subject or effect is not in the registry.")
+        if not 1 <= len(anchor_tokens(cue_word)) <= 4 or not labels or type(punch) is not bool:
+            raise ValueError("Three.js requires a spoken cue phrase, scene labels and a boolean camera_punch.")
+        if effect == "counter_pop" and template != "telemetry_card":
+            raise ValueError("Three.js counter_pop requires sourced telemetry values.")
+        result.update(subject=subject, effect=effect, cue_word=cue_word, camera_punch=punch)
+    return result
+
+
+def threejs_beat_fields(beat):
+    result = {}
+    spec = beat.get("threejs_spec")
+    mode = beat.get("visual_mode")
+    if "visual_mode" in beat or "threejs_spec" in beat:
+        if mode not in ("footage", "threejs") or (mode == "footage" and "threejs_spec" in beat):
+            raise ValueError("Inconsistent Three.js beat fields.")
+        result["visual_mode"] = mode
+    for key, registry in (("subject", THREEJS_SUBJECTS), ("effect", THREEJS_EFFECTS)):
+        name = beat.get("desired_threejs_" + key) or ""
+        if mode == "threejs" and isinstance(spec, dict) and spec.get(key):
+            requested = threejs_name(spec[key])
+            if requested not in registry:
+                name = requested
+        if name and (name := threejs_name(name)) not in registry:
+            result["desired_threejs_" + key] = name
+    if mode == "threejs":
+        if any(key.startswith("desired_threejs_") for key in result):
+            result["visual_mode"] = "footage"
+        else:
+            result["threejs_spec"] = validate_threejs_spec(spec, require_effect=True)
+    return result
 
 
 def validate_motion_graphic(spec):
@@ -108,6 +193,32 @@ def find_anchor(words, anchor, cursor):
                  if words[index:index + len(anchor)] == anchor), None)
 
 
+def resolve_evidence_edit(topic, word_lines, end_time):
+    """Place a reviewed comparison on the narration timeline."""
+    spec = topic.get("evidence_edit")
+    if not spec:
+        return None
+    tokens = [(token, start) for line in word_lines for word, start, _ in line
+              for token in anchor_tokens(word)]
+    words = [token for token, _ in tokens]
+    cursor = 0
+    rows = []
+    for row in spec["rows"]:
+        match = find_anchor(words, anchor_tokens(row["cue"]), cursor)
+        if match is None:
+            return None
+        rows.append({**row, "start_time": tokens[match][1]})
+        cursor = match + 1
+    if spec.get("end_cue"):
+        match = find_anchor(words, anchor_tokens(spec["end_cue"]), cursor)
+        if match is None:
+            return None
+        end_time = min(end_time, tokens[match][1])
+    if not rows or rows[-1]["start_time"] >= end_time:
+        return None
+    return {**spec, "rows": rows, "end_time": end_time}
+
+
 def validate_diagram(data):
     if not isinstance(data, dict) or data.get("template") not in DIAGRAM_TEMPLATES:
         raise ValueError("Choose timeline, comparison, or process for the diagram template.")
@@ -144,6 +255,7 @@ def validate_visual_beats(beats, narration, seconds=None):
         raise ValueError(f"Supply {minimum} to 12 visual beats.")
     words = anchor_tokens(" ".join(narration))
     cursor = 0
+    positions = []
     cleaned = []
     stat_count = 0
     motion_count = 0
@@ -161,6 +273,7 @@ def validate_visual_beats(beats, narration, seconds=None):
         if found is None:
             raise ValueError(f"Beat {beat_id} anchor must appear verbatim and in order in the narration.")
         cursor = found + 1
+        positions.append(found)
         kind = beat.get("visual_type")
         if kind not in VISUAL_TYPES:
             raise ValueError(f"Beat {beat_id} has an unsupported visual type.")
@@ -171,6 +284,10 @@ def validate_visual_beats(beats, narration, seconds=None):
             raise ValueError(f"Beat {beat_id} callout must fit on one short line.")
         record = {"beat_id": beat_id, "anchor_text": anchor.strip(), "visual_type": kind,
                   "search_query": query.strip(), **({"callout_stat": stat.strip()} if stat.strip() else {})}
+        record.update(threejs_beat_fields(beat))
+        requires_footage = record.get("desired_threejs_subject") or record.get("desired_threejs_effect")
+        if requires_footage and record["visual_type"] not in ("archival", "stock_video"):
+            record["visual_type"] = "stock_video"
         if "stat_callout" in beat:
             callout = beat["stat_callout"]
             if not isinstance(callout, dict) or any(
@@ -200,11 +317,15 @@ def validate_visual_beats(beats, narration, seconds=None):
                     or not re.fullmatch(r"[\w'-]+(?: [\w'-]+)?", fallback.strip())):
                 raise ValueError(f"Beat {beat_id} needs a 1–2 word fallback video query.")
             record["fallback_video_query"] = fallback.strip()
-        if "diagram" in beat:
+        if "diagram" in beat and not requires_footage:
             if kind != "diagram":
                 raise ValueError("Diagram data belongs on a diagram beat.")
             record["diagram"] = validate_diagram(beat["diagram"])
         cleaned.append(record)
+    for beat, start, end in zip(cleaned, [0, *positions[1:]], [*positions[1:], len(words)]):
+        if spec := beat.get("threejs_spec"):
+            if find_anchor(words[start:end], anchor_tokens(spec["cue_word"]), 0) is None:
+                raise ValueError(f'Beat {beat["beat_id"]} needs a cue_word spoken inside that beat.')
     return cleaned
 
 
@@ -216,6 +337,9 @@ def visual_beat_text(beats):
         yield from beat.get("stat_callout", {}).values()
         yield from (value for value in beat.get("motion_graphic", {}).get("props", {}).values()
                     if isinstance(value, str))
+        if spec := beat.get("threejs_spec"):
+            props = spec["props"]
+            yield from (props["title"], props["subject"], props["unit"], *props["labels"])
         if diagram := beat.get("diagram"):
             yield diagram["title"]
             yield diagram["unit"]
@@ -251,7 +375,7 @@ def split_sparse_beats(beats, narration_lines, estimated_seconds, *, max_beat_se
         start_tok = positions[idx] if idx > 0 else 0
         end_tok = positions[idx + 1] if idx + 1 < len(positions) else total_tokens
         span_seconds = estimated_seconds * max(0, end_tok - start_tok) / max(1, total_tokens)
-        if span_seconds <= max_beat_seconds or end_tok - start_tok < 4:
+        if beat.get("threejs_spec") or span_seconds <= max_beat_seconds or end_tok - start_tok < 4:
             continue
         chunks = math.ceil(span_seconds / max_beat_seconds)
         step = (end_tok - start_tok) / chunks

@@ -18,6 +18,19 @@
     "aliases": ["wright brothers", "wright flyer", "kitty hawk first flight"],
     "beats": ["Twelve seconds in the air. That's all Orville Wright managed on the first flight.", "He covered just one hundred twenty feet. By the fourth flight that same day, Wilbur stayed in the air for nearly a minute. Years later, a camera went up with Wilbur in Italy."],
     "source": "https://www.loc.gov/classroom-materials/inventive-wright-brothers/",
+    "evidence_edit": {
+      "anchor_label": "WRIGHT FLYER",
+      "symbol": "aircraft",
+      "heading": "TIME IN THE AIR",
+      "source_label": "U.S. NATIONAL PARK SERVICE",
+      "source_url": "https://www.nps.gov/places/3-four-powered-flights.htm",
+      "unit": "s",
+      "rows": [
+        {"label": "First flight", "value": 12, "cue": "Twelve seconds in the air"},
+        {"label": "Fourth flight", "value": 59, "cue": "nearly a minute"}
+      ],
+      "end_cue": "Years later"
+    },
     "archive": {
       "image": "https://cdn.loc.gov/service/pnp/cph/3a50000/3a53000/3a53200/3a53266v.jpg",
       "source": "https://www.loc.gov/resource/cph.3a53266/",
@@ -73,7 +86,19 @@
     "aliases": ["venus", "planet venus", "venus rotation"],
     "opening": "statement",
     "beats": ["Venus can finish a year before it finishes one spin.", "One trip around the Sun takes two hundred twenty-five Earth days. That spin takes two hundred forty-three."],
-    "source": "https://science.nasa.gov/venus/venus-facts/"
+    "source": "https://science.nasa.gov/venus/venus-facts/",
+    "evidence_edit": {
+      "anchor_label": "VENUS",
+      "symbol": "planet",
+      "heading": "PERIOD IN EARTH DAYS",
+      "source_label": "NASA SCIENCE",
+      "source_url": "https://science.nasa.gov/venus/venus-facts/",
+      "unit": "d",
+      "rows": [
+        {"label": "Orbit", "value": 225, "cue": "two hundred twenty-five"},
+        {"label": "Spin", "value": 243, "cue": "two hundred forty-three"}
+      ]
+    }
   },
   {
     "id": "eclipse-red", "category": "Space", "scene": "eclipse", "color": "#FF927C",
