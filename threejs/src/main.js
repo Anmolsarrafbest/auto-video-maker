@@ -3,13 +3,13 @@ import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
 import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
 import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
 import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
-import {particles} from './effects.js';
+import {colors, particles, plasma} from './effects.js';
 import {safeAnchor} from './layout.mjs';
-import {studioBackground} from './look.js';
+import {studioBackground, surfaceMap} from './look.js';
 import {narratedScene, templates} from './templates.js';
 import './style.css';
 
-const renderer = new T.WebGLRenderer({powerPreference: 'low-power'});
+const renderer = new T.WebGLRenderer({powerPreference: 'low-power', alpha: true, antialias: true});
 renderer.toneMapping = T.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
 renderer.outputColorSpace = T.SRGBColorSpace;
@@ -17,7 +17,8 @@ renderer.localClippingEnabled = true;
 document.body.append(renderer.domElement);
 const camera = new T.PerspectiveCamera(36, 1, .1, 110);
 const scene = new T.Scene();
-scene.background = studioBackground();
+const defaultBackground = studioBackground();
+scene.background = defaultBackground;
 scene.fog = new T.FogExp2('#0b101d', .024);
 scene.add(new T.HemisphereLight(0xbbd9ff, 0x4a3145, 1.25));
 for (const [color, intensity, position] of [
@@ -49,7 +50,8 @@ const callouts = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 callouts.classList.add('callouts');
 document.body.append(callouts);
 
-let stage, currentSpec, animate;
+let stage, photoBackdrop, currentSpec, animate;
+let transparent = false;
 const position = new T.Vector3();
 const clamp = T.MathUtils.clamp;
 
@@ -65,7 +67,7 @@ function updateSize() {
 updateSize();
 addEventListener('resize', updateSize);
 
-function setScene(spec) {
+function resetStage(spec) {
   if (stage) {
     scene.remove(stage);
     const resources = new Set();
@@ -77,11 +79,26 @@ function setScene(spec) {
   }
   stage = new T.Group();
   scene.add(stage);
+  const props = spec.props ?? {title: '', subject: '', labels: []};
+  hud.querySelector('h1').textContent = props.title ?? '';
+  hud.querySelector('p').textContent = props.subject ?? '';
+  hud.querySelector('.metrics').replaceChildren();
+  callouts.replaceChildren();
+  if (spec.template !== 'telemetry_card') {
+    for (const label of props.labels ?? []) {
+      const node = document.createElementNS(callouts.namespaceURI, 'g');
+      for (const tag of ['path', 'circle', 'text']) node.append(document.createElementNS(callouts.namespaceURI, tag));
+      node.lastChild.textContent = label;
+      callouts.append(node);
+    }
+  }
+  return stage;
+}
+
+function setScene(spec) {
+  resetStage(spec);
   animate = spec.effect ? narratedScene(stage, spec.template, spec) : templates[spec.template](stage, spec.props);
-  hud.querySelector('h1').textContent = spec.props.title;
-  hud.querySelector('p').textContent = spec.props.subject;
   const metrics = hud.querySelector('.metrics');
-  metrics.replaceChildren();
   if ((!spec.effect && spec.template === 'micro_physics') || spec.template === 'telemetry_card') {
     const count = spec.template === 'micro_physics' ? 1 : spec.props.values.length;
     for (let i = 0; i < count; i++) {
@@ -89,15 +106,6 @@ function setScene(spec) {
       metric.append(document.createElement('small'), document.createElement('strong'));
       metric.querySelector('small').textContent = spec.template === 'micro_physics' ? 'SIMULATED IMPACTS' : spec.props.labels[i];
       metrics.append(metric);
-    }
-  }
-  callouts.replaceChildren();
-  if (spec.template !== 'telemetry_card') {
-    for (const label of spec.props.labels) {
-      const node = document.createElementNS(callouts.namespaceURI, 'g');
-      for (const tag of ['path', 'circle', 'text']) node.append(document.createElementNS(callouts.namespaceURI, tag));
-      node.lastChild.textContent = label;
-      callouts.append(node);
     }
   }
 }
@@ -114,7 +122,7 @@ function updateLabels(points, phase, width, height, layout) {
     position.set(...point).project(camera);
     const [x, y] = safeAnchor((position.x + 1) * width / 2, (1 - position.y) * height / 2, width, height);
     const left = layout !== 'section' && index % 2 === 0;
-    const edge = width * (left ? .095 : .905);
+    const edge = width * (left ? .076 : .84);
     const rows = layout === 'section' ? [.440, .547, .656]
       : portrait ? [.385, .607, .662] : [.425, .64, .705];
     const row = height * rows[index];
@@ -169,5 +177,56 @@ window.renderSceneBeat = (specJson, timeSec) => {
       metric.textContent = phase >= .14 + i * .16 ? (spec.props.values[i] + ' ' + (spec.props.unit ?? '')).trim() : '—';
     }
   });
-  composer.render(0);
+  if (transparent) renderer.render(scene, camera);
+  else composer.render(0);
+};
+
+window.initEphemeralBeat = async (module, spec, assets) => {
+  const helpers = {colors, particles, plasma, surfaceMap};
+  const configure = async (overrideAssets = assets) => {
+    transparent = spec.route === 'original_with_3d_overlay';
+    document.documentElement.style.background = transparent ? 'transparent' : '';
+    document.body.style.background = transparent ? 'transparent' : '';
+    renderer.setClearColor(0, transparent ? 0 : 1);
+    const activeStage = resetStage(spec);
+    if (photoBackdrop) {
+      scene.remove(photoBackdrop);
+      photoBackdrop.geometry?.dispose();
+      photoBackdrop.material?.dispose();
+      photoBackdrop = null;
+    }
+    if (overrideAssets?.photoUrl) {
+      const texture = await new T.TextureLoader().loadAsync(overrideAssets.photoUrl);
+      texture.colorSpace = T.SRGBColorSpace;
+      const ratio = texture.image.width / texture.image.height;
+      const height = Math.min(6.6, 6.8 / ratio);
+      photoBackdrop = new T.Mesh(new T.PlaneGeometry(height * ratio, height),
+        new T.MeshBasicMaterial({map: texture, color: 0xb6c3d5, toneMapped: false, fog: false}));
+      photoBackdrop.position.set(0, -.50, -2.8);
+      scene.add(photoBackdrop);
+    }
+    scene.background = transparent ? null : defaultBackground;
+    stars.visible = !transparent && !overrideAssets?.photoUrl;
+    hud.hidden = transparent;
+    const portrait = innerWidth < innerHeight;
+    camera.position.set(.65, 2.25, portrait ? 12.2 : 11.8);
+    camera.lookAt(0, -.08, 0);
+    camera.updateMatrixWorld(true);
+    return {stage: activeStage, spec, helpers, camera};
+  };
+  const renderFrame = (timeSec, points = [], phase = 1, layout = '') => {
+    stars.material.uniforms.clock.value = timeSec;
+    camera.updateMatrixWorld(true);
+    updateLabels(points, phase, innerWidth, innerHeight, layout);
+    if (transparent) renderer.render(scene, camera);
+    else composer.render(0);
+  };
+  await module.init(T, scene, camera, renderer, {
+    configure,
+    renderFrame,
+    spec,
+    helpers,
+    render: (time, duration) => window.renderSceneBeat({...spec, duration}, time),
+  }, assets);
+  window.renderAt = module.renderAt;
 };

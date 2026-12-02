@@ -34,23 +34,8 @@ def overlay_command(npx, template, output, props_path):
 def render_overlay(spec, duration, *, active=False):
     if not active:
         return None
-    return _render_overlay(spec, duration, validate=True)
-
-
-def render_venus_explanation(evidence, start):
-    orbit, spin = evidence["rows"]
-    duration = evidence["end_time"] - start
-    return _render_overlay({
-        "template": "VenusMotion",
-        "duration_sec": duration,
-        "props": {"orbitDays": orbit["value"], "spinDays": spin["value"],
-                  "orbitCue": orbit["start_time"] - start, "spinCue": spin["start_time"] - start},
-    }, duration)
-
-
-def _render_overlay(spec, duration, *, validate=False):
     try:
-        graphic = validate_motion_graphic(spec) if validate else spec
+        graphic = validate_motion_graphic(spec)
         count = int(min(duration, graphic["duration_sec"]) * FPS + 1e-6)
         if count < 12:
             return None

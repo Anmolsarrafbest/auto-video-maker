@@ -1,6 +1,6 @@
 """Local rate-limit spacing, daily quota caps, and HTTP backoff for free-tier APIs."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from filelock import FileLock
 import requests
 
+from src.core.local_secrets import secret
 from src.core.paths import STATE_DIR as _DEFAULT_STATE_DIR
 
 STATE_DIR = _DEFAULT_STATE_DIR
@@ -20,7 +21,10 @@ QUOTA_LOCK = STATE_DIR / "quota_usage.lock"
 
 PROVIDER_LIMITS = {
     "gemini-3.1-flash-lite": {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
+    "gemini-3.5-flash-lite": {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
     "gemini-4-hydrogen": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    "gemini-3.8-flash": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    "gemini-3.6-flash": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
     "pixabay": {"min_interval": 0.7, "daily_cap": None, "warn_at": None},
     "coverr": {"min_interval": 0.5, "daily_cap": None, "warn_at": None, "hourly_cap": 50},
     "cloudflare_flux": {"min_interval": 0.5, "daily_cap": 24, "warn_at": None},
@@ -32,6 +36,171 @@ PROVIDER_LIMITS = {
     "youtube_comments": {"min_interval": .35, "daily_cap": 30, "warn_at": 24},
     "instagram_comments": {"min_interval": .5, "daily_cap": 30, "warn_at": 24},
 }
+
+# Project ceilings, not a statement of the quotas assigned to Google accounts.
+MODEL_POOLS = {
+    "embed": ("gemini-embedding-2", "gemini-embedding-001"),
+    "decide": ("gemini-decision-1",),
+    "workhorse": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
+    "code_3d": ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-2.5-flash"),
+    "patch_small": ("gemma-4-31b-it", "gemma-4-26b-a4b-it"),
+    "music": ("lyria-realtime-exp",),
+}
+MODEL_BUDGETS = {
+    "gemini-embedding-2": (100, 30000, 1000, .6), "gemini-embedding-001": (100, 30000, 1000, .6),
+    "gemini-decision-1": (200, 50000, 10000, .3),
+    "gemini-3.1-flash-lite": (15, 250000, 500, 4.5), "gemini-3.5-flash-lite": (15, 250000, 500, 4.5),
+    "gemini-2.5-flash-lite": (10, 250000, 20, 7),
+    "gemini-4-hydrogen": (5, 250000, 20, 14), "gemini-3.8-flash": (5, 250000, 20, 14),
+    "gemini-3.6-flash": (5, 250000, 20, 14), "gemini-3-flash-preview": (5, 250000, 20, 14),
+    "gemini-2.5-flash": (5, 250000, 20, 14),
+    "gemma-4-31b-it": (30, 16000, 14400, 2.5), "gemma-4-26b-a4b-it": (30, 16000, 14400, 2.5),
+    "lyria-realtime-exp": (15, 16000, 1500, 4.5),
+}
+MODEL_BLACKLIST = frozenset({
+    "genie-4", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-omni-1.2-flash",
+    "gemini-nano-banana-2.1", "nano-banana-2", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-pro-tts",
+    "gemini-2-flash", "gemini-2-flash-lite", "deep-research-pro-preview", "lyria-3-clip", "computer-use-preview",
+})
+
+
+def check_model(model):
+    if model and model.casefold().removeprefix("models/") in MODEL_BLACKLIST:
+        raise ValueError(f"Model {model} is disabled by the free-only router.")
+
+
+def reserve_model(model, tokens, *, path=None, clock=time.time, sleep=time.sleep):
+    """Reserve an attempt transactionally, including concurrent workers on the same SQLite store."""
+    from src.analytics.analytics_store import open_store
+
+    check_model(model)
+    rpm, tpm, rpd, spacing = MODEL_BUDGETS[model]
+    limit = int(tpm * .75)
+    if tokens > limit:
+        return False
+    deadline = clock() + 65
+    while clock() <= deadline:
+        now = clock()
+        date = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+        with open_store(path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            daily = db.execute("SELECT calls_used FROM api_usage WHERE utc_date=? AND model_id=?",
+                               (date, model)).fetchone()
+            if daily and daily[0] >= int(rpd * .8):
+                return False
+            db.execute("DELETE FROM api_usage_events WHERE started_at<=?", (now - 60,))
+            events = db.execute("SELECT started_at,tokens_est FROM api_usage_events WHERE model_id=? ORDER BY started_at",
+                                (model,)).fetchall()
+            delay = max(0, events[-1][0] + spacing - now) if events else 0
+            if events and (len(events) >= rpm or sum(event[1] for event in events) + tokens > limit):
+                delay = max(delay, events[0][0] + 60 - now)
+            if delay <= 0:
+                db.execute("""INSERT INTO api_usage VALUES (?, ?, 1, ?)
+                    ON CONFLICT(utc_date,model_id) DO UPDATE SET calls_used=calls_used+1,tokens_est=tokens_est+excluded.tokens_est""",
+                           (date, model, tokens))
+                db.execute("INSERT INTO api_usage_events VALUES (?,?,?)", (model, now, tokens))
+                return True
+        sleep(min(delay + .02, 60))
+    return False
+
+
+def _openai_compat_fallback(payload, timeout):
+    """Try optional free OpenAI-compatible backup coding endpoints when Gemini code_3d pools fail."""
+    parts = [part.get("text", "") for entry in payload.get("contents", ())
+             for part in entry.get("parts", ()) if isinstance(part, dict) and part.get("text")]
+    prompt = "\n".join(parts).strip()
+    if not prompt:
+        return None
+    backups = (
+        ("zai", "https://api.z.ai/api/paas/v4/chat/completions",
+         secret("ZAI_API_KEY").strip(), secret("ZAI_MODEL").strip() or "glm-4.7-flash"),
+        ("openrouter", "https://openrouter.ai/api/v1/chat/completions",
+         secret("OPENROUTER_API_KEY").strip(), secret("OPENROUTER_FREE_MODEL").strip() or "qwen/qwen3-coder:free"),
+    )
+    want_json = payload.get("generationConfig", {}).get("responseMimeType") == "application/json"
+    for provider, url, key, backup_model in backups:
+        if not key:
+            continue
+        body = {"model": backup_model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2}
+        if want_json:
+            body["response_format"] = {"type": "json_object"}
+        try:
+            response = requests.post(url, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=timeout)
+        except (requests.Timeout, requests.ConnectionError):
+            continue
+        if not response.ok:
+            continue
+        try:
+            text = response.json()["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            continue
+        wrapped = requests.Response()
+        wrapped.status_code = 200
+        wrapped._content = json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode("utf-8")
+        return wrapped, f"{provider}:{backup_model}"
+    return None
+
+
+def call_model(role, api_key, payload, *, model=None, timeout=40):
+    """Make a guarded request through a documented, allowlisted REST endpoint."""
+    check_model(model)
+    pool = MODEL_POOLS[role]
+    if model and model not in pool:
+        raise ValueError("Model is outside the requested pool.")
+    if role == "music":
+        raise ValueError("Lyria RealTime requires the streaming transport.")
+    last = None
+    encoded = json.dumps(payload, ensure_ascii=False)
+    estimated = max(1, (len(encoded.encode()) + 2) // 3)
+    # Inline JPEGs tokenize by image, not by base64 length.
+    def image_cost(value):
+        if isinstance(value, dict):
+            return sum((len(item) - 1024) // 3 if key == "data" and isinstance(item, str)
+                       and (value.get("type") == "image" or "mimeType" in value or "mime_type" in value)
+                       and len(item) > 1024 else image_cost(item) for key, item in value.items())
+        return sum(map(image_cost, value)) if isinstance(value, list) else 0
+    estimated = max(1, estimated - image_cost(payload))
+    if role == "patch_small" and estimated >= 3500:
+        raise ValueError("Patch prompts must be under 3,500 estimated tokens.")
+    base = "https://generativelanguage.googleapis.com/v1beta"
+    for candidate in (model,) if model else pool:
+        if not reserve_model(candidate, estimated):
+            continue
+        data = dict(payload)
+        if role == "decide":
+            data["model"] = candidate
+            url = f"{base}/decisions"
+        elif role == "embed":
+            if isinstance(data.get("requests"), list):
+                data["requests"] = [dict(item, model=f"models/{candidate}") for item in data["requests"]]
+                url = f"{base}/models/{candidate}:batchEmbedContents"
+            else:
+                data["model"] = f"models/{candidate}"
+                url = f"{base}/models/{candidate}:embedContent"
+        else:
+            url = gemini_endpoint(candidate)
+        try:
+            response = requests.post(url, headers={"x-goog-api-key": api_key}, json=data, timeout=timeout)
+        except (requests.Timeout, requests.ConnectionError):
+            continue
+        last = response, candidate
+        if response.status_code not in (403, 404, 429, 500, 502, 503, 504):
+            return last
+    if role == "code_3d" and not model:
+        if backup := _openai_compat_fallback(payload, timeout):
+            return backup
+    if last:
+        return last
+    raise ValueError(f"No available model in the {role} pool.")
+
+
+def model_usage():
+    from src.analytics.analytics_store import open_store
+
+    day = datetime.now(timezone.utc).date().isoformat()
+    with open_store() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT model_id,calls_used,tokens_est FROM api_usage WHERE utc_date=? ORDER BY model_id", (day,))]
 
 
 def _today():
@@ -200,6 +369,7 @@ def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fa
 
 
 def gemini_endpoint(model):
+    check_model(model)
     return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 

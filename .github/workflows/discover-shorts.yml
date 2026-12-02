@@ -43,7 +43,7 @@ on:
           - instagram
           - both
       retry_run_id:
-        description: Optional Actions run ID containing saved discovered-shorts drafts to retry
+        description: Optional managed run ID or a legacy Actions run ID
         required: false
         type: string
 
@@ -177,6 +177,7 @@ jobs:
           INPUT_PUBLISH_TARGET: ${{ inputs.publish_target || 'both' }}
           INPUT_RETRY_RUN_ID: ${{ inputs.retry_run_id }}
           GH_TOKEN: ${{ github.token }}
+          PERFORMANCE_STATE_TOKEN: ${{ secrets.PERFORMANCE_STATE_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           CAN_PUBLIC_PUBLISH: ${{ github.event.repository.private || vars.SPARK_PUBLIC_PUBLISH_ENABLED == 'true' }}
           ENABLE_EDITORIAL_GATE: ${{ secrets.ENABLE_EDITORIAL_GATE || vars.ENABLE_EDITORIAL_GATE || 'false' }}
@@ -198,12 +199,23 @@ jobs:
             exit 1
           fi
           if [ -n "$INPUT_RETRY_RUN_ID" ]; then
-            [[ "$INPUT_RETRY_RUN_ID" =~ ^[0-9]+$ ]]
             [ "$PUBLISH_TARGET" != "draft" ]
             if [ -z "$PERFORMANCE_STATE_REPOSITORY" ] || [ ! -f state/performance.db ]; then
               echo "::error::Retry requires the restored private performance store."
               exit 1
             fi
+            if [[ "$INPUT_RETRY_RUN_ID" =~ ^[a-f0-9]{32}$ ]]; then
+              archive="managed-$INPUT_RETRY_RUN_ID.zip"
+              GH_TOKEN="$PERFORMANCE_STATE_TOKEN" gh release download performance-state \
+                --repo "$PERFORMANCE_STATE_REPOSITORY" --pattern "$archive" --output "$RUNNER_TEMP/$archive"
+              python -m src.publishing.publish_lock restore "$INPUT_RETRY_RUN_ID" "$RUNNER_TEMP/$archive"
+              python -m src.pipeline.shorts publish-run --retry-run-id "$INPUT_RETRY_RUN_ID"
+              if [ ! -d "tmp_runs/$INPUT_RETRY_RUN_ID" ]; then
+                printf '%s\n' "$archive" > state/managed-verified-archive.txt
+              fi
+              exit 0
+            fi
+            [[ "$INPUT_RETRY_RUN_ID" =~ ^[0-9]+$ ]]
             gh run download "$INPUT_RETRY_RUN_ID" --name discovered-shorts --dir output
             mapfile -t jobs < <(find output -type f -name short.mp4 -printf '%h\n' | sort)
             [ "${#jobs[@]}" -gt 0 ]
@@ -213,6 +225,13 @@ jobs:
           unset GH_TOKEN
           python -m src.publishing.instagram_publish check-token || true
           args=(discover-batch --count "$COUNT" --platform "$PUBLISH_TARGET" --delay-seconds "$DELAY_SECONDS" --qa-gate --summary-file state/run_summary.json)
+          if [ "$ENABLE_THREEJS" = "true" ]; then
+            if [ "$PUBLISH_TARGET" != "draft" ] && [ -z "$PERFORMANCE_STATE_REPOSITORY" ]; then
+              echo "::error::Managed cloud publishing requires private performance storage."
+              exit 1
+            fi
+            args+=(--threejs-mode template)
+          fi
           if [ "$COUNT" = "1" ] && [ -n "$SECONDS_ARG" ]; then
             args+=(--seconds "$SECONDS_ARG")
           fi
@@ -236,9 +255,23 @@ jobs:
         run: |
           [ -f state/performance.db ] || exit 0
           [ "$(gh repo view "$PERFORMANCE_STATE_REPOSITORY" --json visibility --jq .visibility)" = "PRIVATE" ]
+          shopt -s nullglob
+          for work in tmp_runs/*/job/short.mp4; do
+            run_id="$(basename "$(dirname "$(dirname "$work")")")"
+            [[ "$run_id" =~ ^[a-f0-9]{32}$ ]] || continue
+            archive="managed-$run_id.zip"
+            python -m src.publishing.publish_lock pack "$run_id" "$RUNNER_TEMP/$archive"
+            gh release upload performance-state "$RUNNER_TEMP/$archive" --repo "$PERFORMANCE_STATE_REPOSITORY" --clobber
+            echo "Saved private managed workspace $run_id"
+          done
           asset="performance-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.db"
           cp state/performance.db "$RUNNER_TEMP/$asset"
           gh release upload performance-state "$RUNNER_TEMP/$asset" --repo "$PERFORMANCE_STATE_REPOSITORY"
+          if [ -f state/managed-verified-archive.txt ]; then
+            read -r verified_archive < state/managed-verified-archive.txt
+            [[ "$verified_archive" =~ ^managed-[a-f0-9]{32}\.zip$ ]]
+            gh release delete-asset performance-state "$verified_archive" --repo "$PERFORMANCE_STATE_REPOSITORY" --yes
+          fi
           old=$(gh release view performance-state --repo "$PERFORMANCE_STATE_REPOSITORY" --json assets \
             --jq '.assets[].name')
           while IFS= read -r previous; do

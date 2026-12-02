@@ -69,7 +69,9 @@ def caption(job):
         if re.fullmatch(r"#[\w]{2,45}", tag) and tag.casefold() != "#shorts":
             selected.setdefault(tag.casefold(), tag)
     suffix = " ".join(list(selected.values())[:5])
-    result = meta["title"] + "\n\n" + "\n".join(lines).rstrip()
+    copy = meta.get("suggested_platform_copy") or {}
+    headline = copy["instagram_hook"] if copy.get("approved") and copy.get("instagram_hook") else meta["title"]
+    result = headline + "\n\n" + "\n".join(lines).rstrip()
     if suffix:
         result += "\n\n" + suffix
     if len(result) > 2200:
@@ -77,7 +79,7 @@ def caption(job):
     return result
 
 
-def publish(session, config, job, record, day):
+def publish(session, config, job, record, day, *, write_history=True):
     queue_publish.editorial_gate(job)
     path = job / "instagram.json"
     if record["account_id"] != config["account_id"] or record["review"] != queue_publish.review_signature(job):
@@ -119,7 +121,8 @@ def publish(session, config, job, record, day):
             break
         if status != "IN_PROGRESS":
             raise ValueError(f"Instagram container status is {status}. Review it before trying again.")
-        time.sleep(5)
+        if _ < 7:
+            time.sleep(15)
     else:
         print("Instagram is still processing. Run publish-next again later to resume this reel.")
         return
@@ -129,6 +132,8 @@ def publish(session, config, job, record, day):
                      data={"creation_id": container})
     record["media_id"] = result["id"]
     shorts.save_json(path, record)
+    if not write_history:
+        return
     shorts.record_platform_state(job, "instagram", "published", remote_id=result["id"])
     instagram_url = ""
     try:
@@ -146,6 +151,34 @@ def publish(session, config, job, record, day):
     shorts.record_published_history(job, instagram_url=instagram_url, ig_media_id=result["id"],
                                     instagram_hashtags=hashtags(caption(job).splitlines()[-1]))
     print(f"Instagram Reel published. Media ID {result['id']}.")
+
+
+def verify_published(media_id, *, timeout=600):
+    from urllib.parse import urlsplit
+
+    token = secret("INSTAGRAM_PAGE_ACCESS_TOKEN") or (shorts.read_json(CONFIG).get("token", "") if CONFIG.is_file() else "")
+    if not token:
+        raise ValueError("Instagram credentials are unavailable.")
+    deadline = time.monotonic() + timeout
+    with shorts.requests.Session() as session:
+        session.headers["Authorization"] = f"Bearer {token}"
+        config = resolve_config(session, token)
+        session.headers["Authorization"] = f"Bearer {config['token']}"
+        while True:
+            try:
+                result = request(session, "GET", f"{GRAPH}/{media_id}", params={"fields": "id,permalink,timestamp"})
+            except ValueError as error:
+                if not re.search(r"HTTP (404|429|5\d\d)\b|API code 100\b", str(error)):
+                    raise
+                result = {}
+            link = urlsplit(result.get("permalink") or "")
+            if (result.get("id") == media_id and result.get("timestamp") and link.scheme == "https"
+                    and link.hostname in {"www.instagram.com", "instagram.com"} and link.path.startswith(("/reel/", "/reels/"))):
+                return link.geturl()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return ""
+            time.sleep(min(15, remaining))
 
 
 def publish_batch(jobs, platform="both", *, raise_on_incomplete=True):
@@ -174,7 +207,7 @@ def publish_batch(jobs, platform="both", *, raise_on_incomplete=True):
     return outcomes
 
 
-def publish_destination(job, platform, day, youtube_limit):
+def publish_destination(job, platform, day, youtube_limit, *, managed=False):
     record_path, id_field = (("upload.json", "video_id") if platform == "youtube" else
                              ("instagram.json", "media_id"))
     path = job / record_path
@@ -188,15 +221,19 @@ def publish_destination(job, platform, day, youtube_limit):
     try:
         queue_publish.editorial_gate(job)
         if platform == "youtube":
-            shorts.publish(job, "public", day, youtube_limit, allow_reviewed=True)
+            shorts.publish(job, "public", day, youtube_limit, allow_reviewed=True,
+                           **({"write_history": False} if managed else {}))
         else:
-            publish_reels([job], day)
+            publish_reels([job], day, **({"write_history": False} if managed else {}))
     except (ValueError, OSError, shorts.RefreshError, shorts.requests.RequestException) as failure:
         error = str(failure) if isinstance(failure, ValueError) else type(failure).__name__
     record = shorts.read_json(path) if path.is_file() else {}
     if platform == "youtube" and record.get("visibility", "public") != "public":
         error = "The saved YouTube upload is private or unlisted."
     elif remote_id := record.get(id_field):
+        if managed:
+            shorts.record_platform_state(job, platform, "pending", remote_id=remote_id)
+            return {"status": "uploaded", "id": remote_id}
         shorts.record_platform_state(job, platform, "published", remote_id=remote_id)
         if platform == "youtube":
             shorts.record_published_history(job, youtube_url=f"https://youtu.be/{remote_id}", video_id=remote_id)
@@ -234,7 +271,7 @@ def resolve_config(session, token):
     return {"account_id": str(linked["id"]), "username": linked["username"], "token": token}
 
 
-def publish_reels(jobs, day):
+def publish_reels(jobs, day, *, write_history=True):
     token = (secret("INSTAGRAM_PAGE_ACCESS_TOKEN") or (shorts.read_json(CONFIG).get("token") if CONFIG.is_file() else "")).strip()
     if not token:
         raise ValueError("The Instagram Page token is missing.")
@@ -256,7 +293,7 @@ def publish_reels(jobs, day):
                 continue
             try:
                 for _ in range(3):
-                    publish(session, config, job, record, day)
+                    publish(session, config, job, record, day, write_history=write_history)
                     if record.get("media_id"):
                         break
                 else:

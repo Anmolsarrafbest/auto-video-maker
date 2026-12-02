@@ -54,10 +54,10 @@ set /p "COUNT=How many Shorts to generate? [1-5] (default 1): "
 if defined COUNT set "COUNT=%COUNT: =%"
 if not defined COUNT set "COUNT=1"
 
-set "EXTRA_ARGS="
+set "EXTRA_ARGS= --threejs-mode ephemeral"
 set "SECONDS="
 if "%COUNT%"=="1" (
-    set /p "SECONDS=Optional target seconds [12-85] ^(press Enter for audio-driven^): "
+    set /p "SECONDS=Optional target seconds [45-60] ^(press Enter for 52^): "
     if defined SECONDS set "SECONDS=!SECONDS: =!"
     if defined SECONDS set "EXTRA_ARGS=!EXTRA_ARGS! --seconds !SECONDS!"
 )
@@ -83,7 +83,7 @@ set "EXIT_CODE=%ERRORLEVEL%"
 
 echo.
 if "%EXIT_CODE%"=="0" (
-    echo [DONE] Finished! Check output\ for rendered files.
+    echo [DONE] Finished! Check tmp_runs\ for drafts and output\verified\ for publish receipts.
 ) else (
     echo [FAILED] Exited with code %EXIT_CODE%.
 )

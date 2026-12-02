@@ -28,7 +28,7 @@ SHORTS_FPS=30
 ```
 
 Use `SHORTS_FPS=60` for smoother motion if the CPU has enough time to render.
-Drafts with Three.js beats render and export at native 60 FPS even when this setting is 30.
+Three.js follows the same frame rate as the final export. The CPU default is 30 FPS.
 The GPU flag is reserved for a future backend. All current rendering, narration,
 and transcription run on CPU. Install the Python dependencies and cache the
 multilingual Whisper tiny model once:
@@ -117,8 +117,6 @@ upload metadata.
 To preview Remotion graphics locally, install Node and run
 `npm ci --prefix remotion` once. Then generate a local draft with
 `python -m src.pipeline.shorts generate --topic venus-spin --seconds 12 --offline --enable-remotion`.
-The curated Venus draft uses the `VenusMotion` composition during the explanation.
-The orbit path, rotating surface marker, and period labels follow the narration cues in the reviewed topic.
 For a discovery draft use `python -m src.pipeline.shorts generate --discover --count 1 --enable-remotion`.
 
 ### Local Three.js explanation scenes
@@ -137,6 +135,29 @@ Run `python -m src.pipeline.shorts threejs-qa --quality` to review all five temp
 Three.js uses full-resolution multisample antialiasing where Chromium supports it, ACES filmic tone mapping,
 and a high-quality 4:4:4 scene cache. Hybrid exports use 1080×1920 H.264 with Rec.709 color.
 CPU renders take longer at this setting.
+
+The managed Director workflow validates a measured 45–60 second runtime and locks Kokoro word timings
+before sourcing and directing shots. It writes temporary scene adapters and clips beneath
+`tmp_runs/<run_id>/scenes`. Scene adapters use a validated recipe with fixed `init` and `renderAt`
+entry points. Chromium sends the render frames directly to FFmpeg without saving a PNG sequence.
+
+```powershell
+python -m src.pipeline.shorts discover-batch --platform draft --seconds 52 --threejs-mode ephemeral
+python -m src.pipeline.shorts threejs-pilot --managed
+python -m src.pipeline.shorts publish-run --retry-run-id <run_id>
+```
+
+Managed dual-platform runs keep their workspace until YouTube confirms a processed, public upload and
+Instagram returns the Reel's permalink and timestamp. When both are verified, the job preserves a bounded
+metadata file and five JPEG review frames under `output/verified/<run_id>`. Draft and single-platform
+workspaces stay on disk. Hosted discovery uses `template` mode when `ENABLE_THREEJS=true` and saves retained
+workspaces as private release assets when the private performance store is configured.
+
+The Director uses `GEMINI_FREE_API_KEY` for supported free model pools with local SQLite usage ceilings.
+An offline managed pilot requires no API calls and exercises the four routes with reviewed local assets.
+For experimental Lyria RealTime, install `google-genai` separately and set `ENABLE_LYRIA_REALTIME=true` only
+on a project with suitable free access. Local music remains the fallback. Windows hardware encoding and
+ANGLE D3D11 are opt-in through `USE_LOCAL_GPU=true`.
 To render the draft-only pilot, cache the two reviewed sequences once, then run the pilot.
 
 ```powershell
@@ -338,7 +359,7 @@ flowchart TD
     E --> F
     F --> G["Piper or Windows speech plus original music and timed sound effects"]
     F --> H["Pillow composites supersampled graphics and archival media"]
-    M["Manim draws rainbow and Venus diagrams on CPU when installed"] --> H
+    M["Manim draws supported diagrams on CPU when installed"] --> H
     G --> I["FFmpeg combines audio and visuals into a vertical MP4"]
     H --> I
     W["Whisper CPU INT8 aligns words and libass burns captions"] --> I
@@ -581,7 +602,7 @@ generation. Uploads still require the internet. Add `-WhatIf` to preview
 either registration.
 # Optional Manim science diagrams
 
-Install Manim Community to use CPU-rendered animations for the rainbow and Venus Shorts.
+Install Manim Community to use CPU-rendered diagrams for supported Shorts.
 The main renderer adds the diagram at the narration reveal and keeps the existing
 captions, music, sound cues, and end card.
 

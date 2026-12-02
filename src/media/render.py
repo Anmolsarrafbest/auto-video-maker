@@ -24,7 +24,8 @@ from src.media.hindi_captions import ass_filter, build_word_timeline, cue_timest
 from src.media.local_voices import windows_pcm
 from src.media.visuals import keywords
 from src.pipeline.production import HINDI, INDIAN_ENGLISH, SCORES, treatment
-from src.pipeline.storyboard import CLIPS, MIN_DURATION_SEC, episode, resolve_evidence_edit, resolve_visual_timeline
+from src.pipeline import visual_director
+from src.pipeline.storyboard import CLIPS, MIN_DURATION_SEC, anchor_tokens, episode, resolve_evidence_edit, resolve_visual_timeline, validate_threejs_spec
 
 WIDTH, HEIGHT = 720, 1280
 OUTPUT_SIZE = (1080, 1920)
@@ -519,7 +520,7 @@ def discovery_canvas(style, base, accent, time, label, phase, icon=None):
 def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(),
            *, visual_timeline=(), storyboard=None, load_visual=None, load_diagram=None, icon=None, credit_icon=None,
            animate_flux=None, transition_frames=None, ffmpeg_overlays=False, archive_counts=None,
-               evidence_edit=None, remotion_explanation=False, fps=None):
+               evidence_edit=None, fps=None):
     fps = FPS if fps is None else fps
     accent = ImageColor.getrgb(topic["color"])
     theme = treatment(topic)["theme"]
@@ -761,7 +762,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             draw.rounded_rectangle((52, 124, 86 + badge_width, 173), radius=20, fill="#101A2B", outline=accent)
             draw.text((69, 149), badge, font=badge_font, fill=accent, anchor="lm")
         if evidence_edit:
-            draw_evidence_edit(draw, evidence_edit, time, accent, comparison=not remotion_explanation)
+            draw_evidence_edit(draw, evidence_edit, time, accent)
         if visual_context:
             draw.text((360, 748), visual_context, font=label_font,
                       fill="#F7F3EA", anchor="mm", stroke_width=2, stroke_fill="#121827")
@@ -1206,12 +1207,29 @@ def motion_overlay_filter(scratch, timeline, seconds, color, captions, *, loop=F
     return ";".join(filters)
 
 
+def _fallback_threejs_spec(segment, word_lines, start, end):
+    """Build a valid fallback 3D spec for rejected footage when no preset Three.js spec exists."""
+    tokens = [token for line in word_lines for word, at, _ in line
+              if start - 1e-6 <= at < end for token in anchor_tokens(word)]
+    if not tokens:
+        return None
+    title_words = " ".join(str(segment.get("search_query") or segment.get("anchor_text") or "3D mechanism").split())
+    title = (title_words[:42].strip() or "3D mechanism")
+    return validate_threejs_spec({
+        "template": "orbital_mechanism",
+        "subject": "planet",
+        "effect": "radial_pulse",
+        "cue_word": " ".join(tokens[:2]),
+        "camera_punch": False,
+        "props": {"title": title, "subject": "Procedural 3D visual", "labels": ["Primary element", "Motion field"]},
+    }, require_effect=True)
+
+
 def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *,
-           archive_path=None, use_clip=False, visual=None, storyboard=None, icon=None):
+           archive_path=None, use_clip=False, visual=None, storyboard=None, icon=None,
+           source_visuals=None, scene_directory=None, director_key=None):
     import imageio_ffmpeg
 
-    if (secret("USE_LOCAL_GPU") or "false").strip().lower() not in {"false", "0", "no"}:
-        raise ValueError("This renderer is CPU-only. Set USE_LOCAL_GPU=false.")
     ffmpeg = os.getenv("SHORTS_FFMPEG") or imageio_ffmpeg.get_ffmpeg_exe()
     visual_credits = []
     credited = set()
@@ -1219,7 +1237,17 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     threejs_enabled = threejs_scenes.enabled(bool(topic.get("enable_threejs")))
     has_cgi = threejs_enabled and any(beat.get("visual_mode") == "threejs"
                                      for beat in topic.get("discovery", {}).get("beats", ()))
-    fps = threejs_scenes.CGI_FPS if has_cgi else FPS
+    fps = FPS
+    director = scene_directory is not None
+    audit = []
+    plan = spoken_plan(topic, beats)
+    print("Aligning captions to narration.", flush=True)
+    word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
+    visual_timeline = resolve_visual_timeline(topic, word_lines, plan, timings, seconds)
+    if source_visuals:
+        sourced, sourced_icon = source_visuals(topic)
+        storyboard.update(sourced)
+        icon = sourced_icon or icon
 
     def credit(record, shot):
         key = (record["source"], shot)
@@ -1292,9 +1320,6 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
         credit(visual, "archive")
     if use_clip and not clip:
         raise ValueError("The reviewed footage did not decode. Check the cached file.")
-    plan = spoken_plan(topic, beats)
-    print("Aligning captions to narration.", flush=True)
-    word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
     _, outro = motion_cues(topic, beats, timings, seconds)
     evidence_edit = resolve_evidence_edit(topic, word_lines, outro)
     diagram, render_template = (), None
@@ -1307,7 +1332,6 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 diagram = footage.decode_frames(ffmpeg, render_diagram(diagram_id, wav_path.parent, fps), fps)
         except (ImportError, OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
             print(f"Manim unavailable for the curated insert ({type(error).__name__}); using graphics.")
-    visual_timeline = resolve_visual_timeline(topic, word_lines, plan, timings, seconds)
     for segment in visual_timeline:
         if segment.get("desired_threejs_subject") or segment.get("desired_threejs_effect"):
             anchor = segment["anchor_time"]
@@ -1315,36 +1339,164 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 (text for (_, text, _), (start, end) in zip(plan, timings) if start - 1e-6 <= anchor <= end),
                 segment["anchor_text"],
             )
-    if has_cgi:
+    cgi_layers = []
+    if has_cgi or director:
         spans = {}
         for segment in visual_timeline:
-            if segment.get("visual_mode") != "threejs":
+            if not director and segment.get("visual_mode") != "threejs":
                 continue
             key = segment["beat_id"]
             spans.setdefault(key, [segment, segment["end_time"]])[1] = segment["end_time"]
+        ephemeral = director and topic.get("threejs_mode") == "ephemeral"
+        routes = {}
+        specs = {}
+        cues = {}
+        assets_by_beat = {}
         for key, (segment, end) in spans.items():
-            spec = segment["threejs_spec"]
             start = segment["start_time"]
-            end = min(end, outro)
-            duration = end - start
-            if duration <= 0:
+            clipped_end = min(end, outro)
+            duration = clipped_end - start
+            asset = storyboard.get(key)
+            spec = segment.get("threejs_spec") if has_cgi else None
+            route = visual_director.decision(ffmpeg, director_key, segment, asset, audit) if director else "pure_3d_scene"
+            if route == "reject":
+                storyboard.pop(key, None)
+                asset = None
+                if ephemeral and not spec and duration > 0:
+                    spec = _fallback_threejs_spec(segment, word_lines, start, clipped_end)
+                route = "pure_3d_scene" if spec else "original_clean"
+                segment["visual_director_rejected_asset"] = True
+            if "director_route" in segment and director and not director_key:
+                route = segment["director_route"]
+            if director and not ephemeral and route in ("original_in_3d_stage", "original_with_3d_overlay"):
+                route = "original_clean"
+            if director:
+                segment["director_route"] = route
+            if not spec or route == "original_clean" or duration <= 0:
                 continue
-            cue = cue_timestamp(word_lines, spec["cue_word"], start, end)
+            cue = cue_timestamp(word_lines, spec["cue_word"], start, clipped_end)
             if cue is None:
                 segment["threejs_fallback_reason"] = "cue unavailable in rendered narration"
                 continue
-            path = threejs_scenes.render_threejs_beat(spec, duration, width=OUTPUT_SIZE[0],
-                                                      height=OUTPUT_SIZE[1], fps=fps, cue_time=max(0, cue - start))
+            routes[key] = route
+            specs[key] = spec
+            cues[key] = cue
+            assets_by_beat[key] = asset
+        templates = [dict(spans[key][0], threejs_spec=specs[key]) for key in specs]
+        recipes = visual_director.scene_recipes(director_key, templates, audit) if ephemeral else {}
+        for key, refined in recipes.items():
+            specs[key] = refined
+        module_briefs = [
+            {
+                "beat_id": key,
+                "route": routes[key],
+                "duration": min(spans[key][1], outro) - spans[key][0]["start_time"],
+                "cue_time": max(0, cues[key] - spans[key][0]["start_time"]),
+                "narration": spans[key][0].get("threejs_request_narration") or spans[key][0].get("anchor_text", ""),
+                "search_query": spans[key][0].get("search_query", ""),
+                "spec": specs[key],
+            }
+            for key in specs
+        ]
+        modules = visual_director.ephemeral_modules(director_key, module_briefs, audit) if ephemeral and director_key else {}
+        brief_by_key = {item["beat_id"]: item for item in module_briefs}
+        contact_sheets = {}
+        pending = {}
+        ai_beats = set()
+        for key, spec in specs.items():
+            segment, end = spans[key]
+            start = segment["start_time"]
+            duration = min(end, outro) - start
+            route = routes[key]
+            asset = assets_by_beat[key]
+            cue = cues[key]
+            cue_offset = max(0, cue - start)
+            photo = asset["path"] if asset and route == "original_in_3d_stage" else None
+            path = None
+            if ephemeral:
+                code = modules.get(key)
+                if code is not None:
+                    try:
+                        path = threejs_scenes.render_ephemeral(
+                            spec, duration, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                            cue_time=cue_offset, photo=photo,
+                            review=lambda sheet, beat_id=key: contact_sheets.update({beat_id: sheet}),
+                            module_code=code)
+                        ai_beats.add(key)
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        repaired = visual_director.repair_ephemeral_module(
+                            director_key, brief_by_key[key], code, str(error), audit)
+                        if repaired:
+                            try:
+                                path = threejs_scenes.render_ephemeral(
+                                    spec, duration, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                                    cue_time=cue_offset, photo=photo,
+                                    review=lambda sheet, beat_id=key: contact_sheets.update({beat_id: sheet}),
+                                    module_code=repaired)
+                                ai_beats.add(key)
+                            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as repair_error:
+                                print(f"Scene {key} repaired module fell back to preset: {repair_error}", flush=True)
+                        else:
+                            print(f"Scene {key} custom module fell back to preset: {error}", flush=True)
+                if not path:
+                    try:
+                        path = threejs_scenes.render_ephemeral(
+                            spec, duration, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                            cue_time=cue_offset, photo=photo,
+                            review=lambda sheet, beat_id=key: contact_sheets.update({beat_id: sheet}))
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        print(f"Scene {key} fell back to original media: {error}", flush=True)
+            else:
+                try:
+                    path = threejs_scenes.render_threejs_beat(spec, duration, width=OUTPUT_SIZE[0],
+                                                              height=OUTPUT_SIZE[1], fps=fps, cue_time=cue_offset)
+                except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                    print(f"Scene {key} fell back to original media: {error}", flush=True)
+            if not path and ephemeral and not asset:
+                path = threejs_scenes.render_threejs_beat(spec, duration, width=OUTPUT_SIZE[0],
+                                                          height=OUTPUT_SIZE[1], fps=fps, cue_time=cue_offset)
             if path:
-                segment["threejs_cue_time_seconds"] = cue
-                storyboard[key] = {
+                pending[key] = (path, segment, route, spec, asset, cue, start, min(end, outro))
+            else:
+                segment["threejs_fallback_reason"] = "scene renderer unavailable"
+        rejected = visual_director.review_scenes(director_key, contact_sheets, audit)
+        for key in sorted(rejected & ai_beats):
+            path, segment, route, spec, asset, cue, start, clipped_end = pending[key]
+            photo = asset["path"] if asset and route == "original_in_3d_stage" else None
+            try:
+                fallback_path = threejs_scenes.render_ephemeral(
+                    spec, clipped_end - start, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                    cue_time=max(0, cue - start), photo=photo)
+                pending[key] = (fallback_path, segment, route, spec, asset, cue, start, clipped_end)
+                rejected.discard(key)
+                audit.append({"task": "scene_preset_recovery", "beat_id": key, "route": route})
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                pass
+        for key, (path, segment, route, spec, asset, cue, start, end) in pending.items():
+            if key in rejected:
+                segment["threejs_fallback_reason"] = "contact sheet rejected"
+                continue
+            segment["threejs_cue_time_seconds"] = cue
+            cgi = {
                     "kind": "video", "path": path, "provider": "threejs", "threejs_template": spec["template"],
                     "credit": f'Auto Video Maker · procedural {spec["template"].replace("_", " ")}',
                     "source": topic["source"], "synthetic": True, "automatic": True, "hold_last": True,
-                    **({"fallback_asset": storyboard[key]} if key in storyboard else {}),
-                }
+                    **({"fallback_asset": asset} if asset else {}),
+            }
+            if route == "original_with_3d_overlay":
+                cgi_layers.append({"kind": "alpha", "path": path, "decoder": "", "start": start, "end": end})
+                credit(cgi, f"overlay-{key}")
             else:
-                segment["threejs_fallback_reason"] = "scene renderer unavailable"
+                if asset and route == "original_in_3d_stage":
+                    credit(asset, f"stage-{key}")
+                storyboard[key] = cgi
+        if director:
+            for key, (segment, _) in spans.items():
+                rendered = key in pending and key not in rejected
+                route = segment["director_route"] if rendered else "original_clean"
+                audit.append({"task": "render_route", "beat_id": key, "start_time": segment["start_time"],
+                              "route": route, "requested": segment["director_route"],
+                              "fallback": segment.get("threejs_fallback_reason")})
     storyboard = plan_video_windows(
         storyboard, visual_timeline, lambda path: footage.video_duration(ffmpeg, path))
     specs = {item["beat_id"]: item["diagram"] for item in visual_timeline if item.get("diagram")}
@@ -1370,17 +1522,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     shutil.copyfile(wav_path.parent / "captions.ass", destination.with_name("captions.ass"))
     theme = treatment(topic)["soundtrack"]
     mastered, audio = master(ffmpeg, wav_path, seconds, topic, theme, SCORES[theme],
-                             motion_cues(topic, beats, timings, seconds), visual_timeline=visual_timeline)
+                             motion_cues(topic, beats, timings, seconds), visual_timeline=visual_timeline,
+                             **({"online_music": True} if director_key else {}))
     remotion = remotion_overlays.enabled(bool(topic.get("enable_remotion")))
-    explanation = None
-    if remotion and topic["id"] == "venus-spin" and evidence_edit and len(evidence_edit["rows"]) == 2:
-        explanation_start = max(0, evidence_edit["rows"][0]["start_time"] - .35)
-        explanation = remotion_overlays.render_venus_explanation(evidence_edit, explanation_start)
-    if explanation:
-        layers = [{"kind": "alpha", "path": explanation, "decoder": "libvpx",
-                   "start": explanation_start, "end": evidence_edit["end_time"]}]
-    else:
-        layers = prepare_motion_layers(ffmpeg, topic, visual_timeline, storyboard, seconds, remotion=remotion)
+    layers = [*cgi_layers, *prepare_motion_layers(ffmpeg, topic, visual_timeline, storyboard, seconds, remotion=remotion)]
     graphics_filter = motion_overlay_filter(wav_path.parent, visual_timeline, seconds, topic["color"],
                                             caption_filter, loop=bool(topic.get("loop")), layers=layers, fps=fps,
                                             bt709=has_cgi)
@@ -1393,8 +1538,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
            "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{OUTPUT_SIZE[0]}x{OUTPUT_SIZE[1]}",
            "-framerate", str(fps), "-i", "-", "-i", str(mastered), *motion_layer_inputs(layers),
            "-filter_complex", graphics_filter,
-           "-map", "[finished]", "-map", "1:a", "-c:v", "libx264", "-preset", "fast" if has_cgi else "veryfast",
-           "-crf", "15" if has_cgi else "19",
+           "-map", "[finished]", "-map", "1:a", *threejs_scenes.encode_options(cgi=has_cgi),
            "-pix_fmt", "yuv420p",
            *(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"] if has_cgi else []),
            "-threads:v", "4", "-c:a", "aac", "-b:a", "192k", "-ac", "2",
@@ -1409,7 +1553,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                             transition_frames=lambda outgoing, incoming, count, slot: xfade_frames(
                                 ffmpeg, outgoing, incoming, count, slot, wav_path.parent, fps=fps),
                             icon=icon_mask, credit_icon=lambda: credit(icon, "fallback"), archive_counts=archive_counts,
-                            evidence_edit=evidence_edit, remotion_explanation=bool(explanation), fps=fps)
+                            evidence_edit=evidence_edit, fps=fps)
             milestones = {round(seconds * fps * step / 4): step * 25 for step in (1, 2, 3)}
             for index, image in enumerate(images, 1):
                 process.stdin.write(image.tobytes())
@@ -1435,10 +1579,11 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
         item.pop("last_moving_frame", None)
         if "actual_video_clip_sec" in item:
             item["actual_video_clip_sec"] = round(item["actual_video_clip_sec"], 3)
-    return {"diagram_renderer": "remotion" if explanation else ("manim" if used_manim else "pillow"),
+    return {"diagram_renderer": "manim" if used_manim else "pillow",
             "caption_timing": caption_timing,
             **({"evidence_edit": evidence_edit} if evidence_edit else {}),
             "resolution": list(OUTPUT_SIZE), "fps": fps, "audio": audio, "visual_credits": visual_credits,
+            **({"visual_director": audit} if director else {}),
             **({"threejs_master_profile": threejs_scenes.ENCODE_PROFILE} if has_cgi else {}),
             "visual_timeline": visual_timeline, "actual_video_clip_sec": round(total_video, 3),
             "actual_video_clip_pct": round(100 * total_video / seconds, 2),

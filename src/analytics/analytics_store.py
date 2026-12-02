@@ -33,6 +33,21 @@ def open_store(path=None):
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA secure_delete=ON")
         db.executescript("""
+            CREATE TABLE IF NOT EXISTS api_usage (
+                utc_date TEXT NOT NULL, model_id TEXT NOT NULL,
+                calls_used INTEGER NOT NULL DEFAULT 0, tokens_est INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (utc_date, model_id)
+            );
+            CREATE TABLE IF NOT EXISTS api_usage_events (
+                model_id TEXT NOT NULL, started_at REAL NOT NULL, tokens_est INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS api_events_model_time ON api_usage_events(model_id, started_at);
+            CREATE TABLE IF NOT EXISTS publish_jobs (
+                run_id TEXT PRIMARY KEY, workspace_path TEXT NOT NULL, video_path TEXT NOT NULL,
+                yt_state TEXT NOT NULL, yt_video_id TEXT, yt_verified_at TEXT,
+                ig_state TEXT NOT NULL, ig_container_id TEXT, ig_media_id TEXT, ig_permalink TEXT,
+                ig_verified_at TEXT, cleaned_at TEXT, last_error TEXT
+            );
             CREATE TABLE IF NOT EXISTS videos (
                 video_id TEXT PRIMARY KEY, title TEXT NOT NULL, raw_category TEXT,
                 normalized_category TEXT, voice_preset TEXT, hook_text TEXT,

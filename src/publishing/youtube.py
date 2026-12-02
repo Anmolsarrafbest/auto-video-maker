@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import re
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from google.auth.transport.requests import AuthorizedSession
@@ -15,6 +16,32 @@ UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
 SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
           "https://www.googleapis.com/auth/youtube.readonly"]
 ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
+
+
+def verify_published(video_id, token_path, *, timeout=600):
+    token = read_token(token_path)
+    credentials = Credentials.from_authorized_user_info(token["credentials"], scopes=SCOPES)
+    deadline = monotonic() + timeout
+    with AuthorizedSession(credentials) as session:
+        while True:
+            response = session.get(f"{API}/videos", params={"part": "status,processingDetails,snippet",
+                                                            "id": video_id}, timeout=20)
+            if response.status_code not in (404, 429, 500, 502, 503, 504):
+                require(response, (200,), "verify publication")
+            items = response.json().get("items", ()) if response.status_code == 200 else ()
+            for video in items:
+                if video.get("id") != video_id or video.get("snippet", {}).get("channelId") != token["channel"]["id"]:
+                    continue
+                status = video.get("status", {})
+                processing = video.get("processingDetails", {}).get("processingStatus")
+                if processing in ("failed", "terminated") or status.get("uploadStatus") in ("failed", "deleted", "rejected"):
+                    raise ValueError("YouTube reported a terminal processing failure.")
+                if processing == "succeeded" and status.get("uploadStatus") == "processed" and status.get("privacyStatus") == "public":
+                    return True
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return False
+            sleep(min(15, remaining))
 
 
 def save_json(path, value):

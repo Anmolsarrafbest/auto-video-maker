@@ -45,6 +45,14 @@ def flag(name, default=False):
     raise ValueError(f"{name} must be a boolean flag (true or false).")
 
 
+def local_gpu_enabled():
+    if not flag("USE_LOCAL_GPU"):
+        return False
+    if os.name != "nt":
+        raise ValueError("The local D3D11 hardware path requires Windows.")
+    return True
+
+
 def store_secret(name, value):
     lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines() if ENV_FILE.is_file() else []
     pattern = assignment(name)

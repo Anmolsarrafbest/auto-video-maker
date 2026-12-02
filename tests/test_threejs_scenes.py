@@ -68,8 +68,8 @@ class ThreeJSScenesTests(unittest.TestCase):
             self.assertIsNone(scenes.render_threejs_beat(self.spec, 2, cue_time=.5))
             encoder.kill.assert_called_once()
             self.assertEqual(list(Path(folder).glob("*.mp4")), [])
-            job = scenes.scene_job(self.spec, 2, 1080, 1920, 60, cue_time=.5)
-            self.assertEqual(job["frames"], 120)
+            job = scenes.scene_job(self.spec, 2, 1080, 1920, scenes.CGI_FPS, cue_time=.5)
+            self.assertEqual(job["frames"], 60)
             path = Path(folder) / (scenes.cache_key(job, f"a:{scenes.ENCODE_PROFILE}") + ".mp4")
             path.write_bytes(b"fixture")
             self.assertEqual(scenes.render_threejs_beat(self.spec, 2, cue_time=.5), path)
@@ -108,9 +108,9 @@ class ThreeJSScenesTests(unittest.TestCase):
         result = subprocess.run(["node", "--input-type=module", "-e", command], cwd=THREEJS_DIR,
                                 check=True, capture_output=True, text=True, timeout=10)
         portrait, landscape = json.loads(result.stdout)
-        self.assertAlmostEqual(portrait[0], 1080 * .085)
+        self.assertAlmostEqual(portrait[0], 1080 * .06)
         self.assertAlmostEqual(portrait[1], 1920 * .64)
-        self.assertAlmostEqual(landscape[0], 1920 * .915)
+        self.assertAlmostEqual(landscape[0], 1920 * .84)
         self.assertAlmostEqual(landscape[1], 1080 * .32)
 
     def test_phrase_is_scoped_to_beat_and_injected_into_capture(self):
@@ -136,3 +136,11 @@ class ThreeJSScenesTests(unittest.TestCase):
         self.assertEqual(beats[1]["desired_threejs_subject"], "ringed_moon")
         self.assertEqual(beats[1]["desired_threejs_effect"], "fragment_swarm")
         self.assertNotIn("threejs_spec", beats[1])
+
+    def test_validate_ephemeral_module_rejects_unsafe_and_writes_valid(self):
+        with self.assertRaises(ValueError):
+            scenes.validate_ephemeral_module("export async function init(){ eval('1'); } export function renderAt(){}")
+        valid = ("let T;\nexport async function init(THREE, scene, camera, renderer, coreLib, assets) {\n"
+                 "  T = THREE; await coreLib.configure(assets);\n}\nexport function renderAt(tSec, durationSec) {}\n")
+        cleaned = scenes.validate_ephemeral_module(valid)
+        self.assertIn("export function renderAt", cleaned)

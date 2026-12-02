@@ -30,22 +30,6 @@ class RainbowDrop(Scene):
         self.wait(.6)
 
 
-class VenusPeriods(Scene):
-    def construct(self):
-        title = Text("VENUS: SPIN VS. ORBIT", color="#FFF0D2", font_size=32).move_to((0, 2.8, 0))
-        self.add(title)
-        for days, name, color, y in ((243, "One spin", "#FFBE86", 1.2),
-                                     (225, "One orbit", "#83D7DF", -1)):
-            width = 8 * days / 243
-            bar = Rectangle(width=width, height=.55, stroke_width=0,
-                            fill_color=color, fill_opacity=1).move_to((-4.5 + width / 2, y, 0))
-            label = Text(f"{name}  ·  {days} Earth days", color=color, font_size=27).next_to(bar, UP)
-            self.play(GrowFromEdge(bar, LEFT), FadeIn(label), run_time=1.1)
-        self.play(FadeIn(Text("SIDEREAL ROTATION", color="#FFF0D2", font_size=22)
-                         .move_to((0, -2.7, 0))), run_time=.5)
-        self.wait(1.3)
-
-
 class MercuryDay(Scene):
     def construct(self):
         orbit = Ellipse(width=8.8, height=3.9, color="#7285A6")
@@ -154,7 +138,7 @@ class RayleighSky(Scene):
         self.wait(1.3)
 
 
-DIAGRAMS = {"rainbow-split": RainbowDrop, "venus-spin": VenusPeriods, "mercury-day": MercuryDay,
+DIAGRAMS = {"rainbow-split": RainbowDrop, "mercury-day": MercuryDay,
             "eclipse-red": LunarEclipse, "saturn-rings": SaturnRings,
             "chandrasekhar-limit-hi": WhiteDwarf, "moon-distance": MoonDistance, "sky-blue": RayleighSky}
 

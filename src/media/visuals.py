@@ -893,7 +893,7 @@ def load_broll_candidates(query="", subject_keywords=()):
     return [item for _, item in scored]
 
 
-def cache_storyboard(topic, *, requests_sent=None):
+def cache_storyboard(topic, *, requests_sent=None, director_key=None):
     """Reserve a relevant mix across the Short, then fill the remaining beats."""
     topic_id = topic["id"]
     discovery = topic["discovery"]
@@ -977,9 +977,14 @@ def cache_storyboard(topic, *, requests_sent=None):
         if not matches and fallback and normalize_query(fallback) != normalize_query(query):
             matches = search(fallback, "video", broad=True)
         if matches:
+            if director_key:
+                from src.pipeline.visual_director import rank_candidates
+
+                matches = rank_candidates(director_key, query, matches[:10])
             candidate_pools[index] = matches[:5]
 
-    selections = select_relevant_candidates(topic, beats_by_id, candidate_pools, requests_sent=requests_sent)
+    selections = ({key: 0 for key in candidate_pools} if director_key else
+                  select_relevant_candidates(topic, beats_by_id, candidate_pools, requests_sent=requests_sent))
     used_sources = set()
     used_files = set()
     video_counts = {}

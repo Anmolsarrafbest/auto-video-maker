@@ -165,7 +165,6 @@ def youtube_metadata(topic, trends=None, *, archive_used=False):
 
 def pinned_comment(topic):
     prompts = {
-        "venus-spin": "Which surprised you more about Venus: its slow spin or its shorter year?",
         "moon-distance": "How would you measure the distance to the Moon from Earth?",
         "rainbow-split": "What would you like to see next: a double rainbow or how a prism separates light?",
         "eclipse-red": "What color did the Moon look during the last lunar eclipse you saw?",
@@ -622,7 +621,8 @@ def find_topic_repeat(topic, previous):
 
 
 def discover_topic(seconds, trends, previous_titles, *, subject_area=None, requests_sent=None,
-                   hq_script=False, loop=False, enable_remotion=False, use_threejs=False, analytics_guidance=None):
+                   hq_script=False, loop=False, enable_remotion=False, use_threejs=False, analytics_guidance=None,
+                   managed=False):
     key = secret("GEMINI_FREE_API_KEY").strip()
     if not key:
         raise ValueError("Set GEMINI_FREE_API_KEY to discover new topics.")
@@ -800,7 +800,12 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         if requests_sent is not None:
             requests_sent.append(request_body)
         print(f"Requesting a script from {GEMINI_HQ_MODEL if hq_script else GEMINI_DEFAULT_MODEL}.", flush=True)
-        response, active_model = call_gemini(key, request_body, hq_script=hq_script, timeout=50)
+        if managed:
+            from src.core.rate_limiter import call_model
+
+            response, active_model = call_model("code_3d" if hq_script else "workhorse", key, request_body, timeout=50)
+        else:
+            response, active_model = call_gemini(key, request_body, hq_script=hq_script, timeout=50)
         if active_model == GEMINI_DEFAULT_MODEL:
             hq_script = False
         if not response.ok:
@@ -926,7 +931,7 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
 
 def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None, planner=None,
                hq_script=False, loop=False, enable_remotion=False, use_threejs=False, verify_evidence=False,
-               footage_overrides=None):
+               footage_overrides=None, threejs_mode=None, online_director=False):
     if topic.get("language") in PAUSED_LANGUAGES:
         raise ValueError("Hindi production is paused. Choose an English topic for now.")
     if job.exists():
@@ -937,6 +942,10 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
         topic = dict(topic, enable_remotion=True)
     if use_threejs:
         topic = dict(topic, enable_threejs=True)
+    if threejs_mode:
+        if seconds is not None and not 45 <= seconds <= 60:
+            raise ValueError("Managed Shorts require a 45–60 second target.")
+        topic = dict(topic, enable_threejs=True, threejs_mode=threejs_mode)
     if topic.get("discovery") and not topic.get("discovery_style"):
         topic = discovery_treatment(topic)
     beats = list(topic["beats"])
@@ -1029,6 +1038,8 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             seconds = math.ceil(narration_end + OUTRO_SECONDS)
         if topic.get("discovery"):
             seconds = min(MAX_DURATION_SEC, max(MIN_DURATION_SEC, seconds))
+        if threejs_mode and not 45 <= seconds <= 60:
+            raise ValueError(f"Measured narration yields a {seconds:g}s draft. Managed Shorts require 45–60 seconds.")
         if target_seconds is None:
             print(f"Audio-driven duration: {seconds}s (narration ends at {narration_end:.2f}s).")
         elif seconds != target_seconds:
@@ -1066,11 +1077,19 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             brief += f'Show the later archive footage from {timings[-1][0]:.2f}s. {CLIPS[topic["id"]]["context"]}\n'
         elif archive_path or "clip_source" in direction:
             brief += f'Use the credited archive until {seconds * topic.get("archive_fraction", .73):.2f}s, then cut to the explanation.\n'
+        director_key = secret("GEMINI_FREE_API_KEY").strip() if online_director else None
+        def source_after_alignment(aligned_topic):
+            visuals.cache_storyboard(aligned_topic, director_key=director_key)
+            return visuals.selected_storyboard(aligned_topic)
+
+        render_options = {"scene_directory": job.parent / "scenes", "director_key": director_key,
+                          "source_visuals": source_after_alignment if director_key else None} if threejs_mode else {}
         rendered = encode(
             topic, beats, timings, seconds, wav, scratch / "short.mp4", scratch / "preview.png",
             archive_path=archive_path, use_clip="clip_source" in direction, visual=visual,
-            storyboard=storyboard, icon=icon,
+            storyboard=storyboard, icon=icon, **render_options,
         )
+        director_audit = rendered.pop("visual_director", None)
         visual_credits = rendered.pop("visual_credits")
         visual_timeline = rendered.pop("visual_timeline")
         evidence_edit = rendered.pop("evidence_edit", None)
@@ -1083,6 +1102,14 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
         style = topic.get("format", "quiz")
         pause = next(gap for role, _, gap in spoken_plan(topic, beats) if role == "answer")
         metadata = youtube_metadata(topic, trends, archive_used=archive_path is not None)
+        suggested_copy = {}
+        if director_key:
+            from src.pipeline.visual_director import review_copy
+
+            suggested_copy = review_copy(director_key, topic["title"], " ".join(beats), director_audit)
+            if suggested_copy.get("approved") and suggested_copy.get("youtube_title"):
+                title_tags = re.findall(r"#[\w]+", metadata["title"]) or ["#shorts"]
+                metadata["title"] = format_youtube_title(suggested_copy["youtube_title"], title_tags, max_len=100)
         if evidence_edit and evidence_edit["source_url"] not in metadata["description"]:
             body, separator, tags = metadata["description"].rpartition("\n\n")
             metadata["description"] = f'{body}\n\nEvidence: {evidence_edit["source_url"]}{separator}{tags}'
@@ -1120,6 +1147,9 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             "archive": topic.get("archive") if archive_path is not None else None,
             "visuals": visual_credits,
             **({"visual_timeline": visual_timeline} if visual_timeline else {}),
+            **({"visual_director": [*topic.get("director_audit", ()), *director_audit]}
+               if director_audit is not None else {}),
+            **({"suggested_platform_copy": suggested_copy} if suggested_copy else {}),
             "answer_pause_seconds": pause, "pinned_comment": pinned_comment(topic),
             "core_claim": claim, "editorial_flags": editorial_flags,
             **({"evidence_edit": evidence_edit} if evidence_edit else {}),
@@ -1302,7 +1332,7 @@ def filter_qa_jobs(job_paths):
     return passed, skipped
 
 
-def publish(job, visibility, date, limit, allow_reviewed=False):
+def publish(job, visibility, date, limit, allow_reviewed=False, *, write_history=True):
     meta = read_json(job / "metadata.json")
     upload_path = job / "upload.json"
     current = read_json(upload_path) if upload_path.exists() else {}
@@ -1339,7 +1369,7 @@ def publish(job, visibility, date, limit, allow_reviewed=False):
             meta.update(tags=defaults["tags"], language=defaults["language"])
             save_json(job / "metadata.json", meta)
     video_id = upload(job, TOKEN, visibility, date)
-    if visibility == "public":
+    if visibility == "public" and write_history:
         record_platform_state(job, "youtube", "published", remote_id=video_id)
     youtube_url = f"https://youtu.be/{video_id}"
     record_published_history(job, youtube_url=youtube_url, video_id=video_id)
@@ -1355,7 +1385,10 @@ def cli():
     qa.add_argument("--landscape", action="store_true", help="Render 1920x1080 QA frames")
     qa.add_argument("--cme", action="store_true", help="Render the narration-cued solar eruption QA frame")
     qa.add_argument("--quality", action="store_true", help="Render all templates and dynamic effects for review")
-    sub.add_parser("threejs-pilot", help="Render the offline NASA and Three.js pilot draft")
+    pilot = sub.add_parser("threejs-pilot", help="Render the offline NASA and Three.js pilot draft")
+    pilot.add_argument("--managed", action="store_true", help="Exercise all four Director visual routes")
+    managed = sub.add_parser("publish-run", help="Resume verification of a managed workspace")
+    managed.add_argument("--retry-run-id", required=True)
     sub.add_parser("setup-voice", help="Download the free Piper voice set")
     sub.add_parser("setup-kokoro", help="Cache the optional free CPU Kokoro voice assets")
     sub.add_parser("setup-captions", help="Download the free CPU Whisper tiny model for offline use")
@@ -1415,6 +1448,8 @@ def cli():
     batch_cmd.add_argument("--loop", action="store_true")
     batch_cmd.add_argument("--enable-remotion", action="store_true", help="Render optional Remotion motion graphics")
     batch_cmd.add_argument("--threejs", action="store_true", help="Enable local Three.js explanation beats")
+    batch_cmd.add_argument("--threejs-mode", choices=("ephemeral", "template"),
+                           help="Use the managed 45–60 second pipeline")
     batch_cmd.add_argument("--platform", choices=("draft", "both", "youtube", "instagram"), default="both")
     batch_cmd.add_argument("--delay-seconds", type=int, default=120)
     batch_cmd.add_argument("--qa-gate", action="store_true")
@@ -1429,10 +1464,19 @@ def run_discover_batch(args, topics, current_trends):
     """Run sequential discovery, QA gating, publishing, and inter-video pacing."""
     from src.publishing import instagram_publish as instagram
     from src.publishing.queue_publish import qa_gate
+    from src.publishing import publish_lock
+
+    mode = getattr(args, "threejs_mode", None)
+    if mode and args.seconds is not None and not 45 <= args.seconds <= 60:
+        raise ValueError("Managed Shorts require a 45–60 second target.")
+    if mode:
+        render_options["use_threejs"] = True
 
     if args.seconds is not None and args.seconds not in DISCOVERY_DURATIONS:
         raise ValueError(f"Discovery targets must be between {MIN_DURATION_SEC} and {MAX_DURATION_SEC} seconds.")
     durations = [args.seconds] * args.count if args.seconds is not None else [None] * args.count
+    if mode:
+        durations = [seconds or 52 for seconds in durations]
     titles = discovery_avoid_titles(topics, structured=True)
     styles = list(DISCOVERY_TREATMENTS)
     random.shuffle(styles)
@@ -1482,18 +1526,33 @@ def run_discover_batch(args, topics, current_trends):
                 seconds, current_trends(), titles,
                 subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
                 requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **render_options,
+                **({"managed": True} if mode else {}),
                 analytics_guidance=analytics_engine.get_generation_guidance(
                     index, platform="instagram" if args.platform == "instagram" else "youtube"),
             )
             style = styles[(index - 1) % len(styles)]
             topic = discovery_treatment(topic, style)
-            if not (args.offline or args.no_auto_visuals):
+            if mode:
+                from src.pipeline.visual_director import duplicate_topic
+
+                audit = []
+                key = "" if args.offline else secret("GEMINI_FREE_API_KEY").strip()
+                if duplicate_topic(key, topic["title"] + " " + topic.get("core_claim", ""), titles, audit):
+                    raise ValueError("Semantic deduplication detected a repeated topic.")
+                topic["director_audit"] = audit
+                run_id, job = publish_lock.new_run()
+                entry["run_id"] = run_id
+                entry["workspace"] = f"tmp_runs/{run_id}"
+            else:
+                job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
+            if not mode and not (args.offline or args.no_auto_visuals):
                 print(f'Sourcing visuals for "{topic["title"]}".', flush=True)
                 visuals.cache_storyboard(topic, requests_sent=attempts)
-            job = batch / f'{topic["id"]}-{uuid.uuid4().hex[:8]}'
             print(f'Rendering "{topic["title"]}" on CPU.', flush=True)
             render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop,
-                       verify_evidence=not args.offline, **render_options)
+                       verify_evidence=not args.offline, **render_options,
+                       **({"threejs_mode": mode, "online_director": not (args.offline or args.no_auto_visuals)}
+                          if mode else {}))
             audio = read_json(job / "metadata.json").get("production", {}).get("audio", {}) if (
                 job / "metadata.json").is_file() else {}
             entry["music_mode"] = audio.get("music", "unknown")
@@ -1505,7 +1564,21 @@ def run_discover_batch(args, topics, current_trends):
             entry["title"] = topic["title"]
             gate = qa_gate(job)
             entry["qa_warnings"] = gate["warnings"]
-            if args.platform != "draft":
+            if mode:
+                publish_lock.register(run_id, args.platform)
+                if args.platform != "draft" and gate["passed"]:
+                    state = publish_lock.publish_run(run_id)
+                    if state["yt_video_id"]:
+                        entry["youtube_url"] = f'https://youtu.be/{state["yt_video_id"]}'
+                    entry["instagram_url"] = state["ig_permalink"] or ""
+                    entry["platforms"] = {platform: ("published" if state[fields[0]] == "published_verified"
+                                                       else state[fields[0]])
+                                          for platform, fields in publish_lock.PLATFORMS.items() if platform in destinations}
+                    entry["error"] = state["last_error"] or ""
+                elif args.platform != "draft":
+                    entry["qa_skipped"] = True
+                    entry["error"] = "; ".join(gate["errors"])
+            elif args.platform != "draft":
                 if args.qa_gate and not gate["passed"]:
                     entry["qa_skipped"] = True
                     entry["error"] = "; ".join(gate["errors"])
@@ -1544,6 +1617,10 @@ def run_discover_batch(args, topics, current_trends):
             time.sleep(args.delay_seconds)
 
     totals = write_summary()
+    if mode:
+        from src.core.rate_limiter import model_usage
+
+        print("API usage reserved today (UTC): " + json.dumps(model_usage()), flush=True)
     if totals:
         counts = ", ".join(f"{'YouTube' if platform == 'youtube' else 'Instagram'} "
                            f"{result['published']}/{result['requested']}" for platform, result in totals.items())
@@ -1555,6 +1632,14 @@ def run_discover_batch(args, topics, current_trends):
 
 
 def run(args):
+    if args.command == "publish-run":
+        from src.publishing.publish_lock import publish_run
+
+        state = publish_run(args.retry_run_id)
+        print(f'YouTube {state["yt_state"]} | Instagram {state["ig_state"]}')
+        if state["last_error"]:
+            raise ValueError(state["last_error"])
+        return
     if args.command == "threejs-qa":
         if args.landscape:
             threejs_scenes.qa_frames(ROOT / "qa_frames" / "landscape", width=1920, height=1080,
@@ -1564,9 +1649,9 @@ def run(args):
             threejs_scenes.qa_frames(directory, cme=args.cme, quality=args.quality)
         return
     if args.command == "threejs-pilot":
-        from src.pipeline.threejs_pilot import render_pilot
+        from src.pipeline.threejs_pilot import render_managed_pilot, render_pilot
 
-        render_pilot()
+        (render_managed_pilot if args.managed else render_pilot)()
         return
     if args.command == "publish-both":
         from src.publishing import instagram_publish as instagram

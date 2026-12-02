@@ -5,11 +5,22 @@ import {once} from 'node:events';
 import {chromium} from 'playwright';
 
 const job = JSON.parse(await readFile(process.argv[2], 'utf8'));
+const probe = Boolean(job.probe || process.argv.includes('--probe'));
 const {dist, width, height, spec, fps} = job;
 const mime = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'};
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   const path = url.pathname;
+  const local = path === '/beat.mjs' ? job.sceneModule : path === '/photo.jpg' ? job.photo : null;
+  if (local) {
+    try {
+      response.writeHead(200, {'Content-Type': path.endsWith('.mjs') ? 'text/javascript' : 'image/jpeg'})
+        .end(await readFile(local));
+    } catch {
+      response.writeHead(404).end();
+    }
+    return;
+  }
   const asset = path === '/' ? 'index.html' : path.startsWith('/assets/') ? 'assets/' + basename(path) : '';
   if (!asset || !Object.hasOwn(mime, extname(asset))) {
     response.writeHead(404).end();
@@ -46,10 +57,19 @@ try {
   if (pageError) throw pageError;
   await page.waitForFunction(() => typeof window.renderSceneBeat === 'function', {timeout: 12000});
   const devtools = await page.context().newCDPSession(page);
-  const frames = job.keyframe == null ? job.frames : 1;
+  if (job.sceneModule) {
+    await page.evaluate(async ({spec, photo}) => window.initEphemeralBeat(await import('/beat.mjs'), spec,
+      {photoUrl: photo ? '/photo.jpg' : null}), {spec, photo: Boolean(job.photo)});
+  }
+  if (spec.route === 'original_with_3d_overlay') {
+    await devtools.send('Emulation.setDefaultBackgroundColorOverride', {color: {r: 0, g: 0, b: 0, a: 0}});
+  }
+  const frames = probe ? 3 : job.keyframe == null ? job.frames : 1;
   for (let frame = 0; frame < frames; frame++) {
-    await page.evaluate(({spec, time}) => window.renderSceneBeat(spec, time),
-      {spec, time: job.keyframe ?? frame / fps});
+    const time = probe ? [0, (job.frames - 1) / fps / 2, (job.frames - 1) / fps][frame]
+      : job.keyframe ?? frame / fps;
+    await page.evaluate(({spec, time}) => window.renderAt ? window.renderAt(time, spec.duration)
+      : window.renderSceneBeat(spec, time), {spec, time});
     if (pageError) throw pageError;
     const {data} = await devtools.send('Page.captureScreenshot', {format: 'png',
       fromSurface: true, captureBeyondViewport: false, optimizeForSpeed: true});

@@ -1,0 +1,106 @@
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from src.analytics.analytics_store import open_store
+from src.core import rate_limiter
+from src.core.paths import ROOT
+from src.publishing import instagram_publish, publish_lock, queue_publish, youtube
+
+
+class GuardAndPublishTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory(dir=ROOT)
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.db = self.root / "performance.db"
+
+    def test_blacklist_and_patch_prompt_guard(self):
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            rate_limiter.call_model("workhorse", "test", {}, model="models/gemini-3.1-pro")
+        with patch.object(rate_limiter, "reserve_model") as reserve:
+            with self.assertRaisesRegex(ValueError, "3,500"):
+                rate_limiter.call_model("patch_small", "test", {"text": "a" * 11000})
+            reserve.assert_not_called()
+
+    def test_utc_usage_and_eighty_percent_rollover(self):
+        primary = "gemini-4-hydrogen"
+        with open_store(self.db) as db:
+            db.execute("INSERT INTO api_usage VALUES ('1970-01-01',?,16,200)", (primary,))
+        self.assertFalse(rate_limiter.reserve_model(primary, 100, path=self.db, clock=lambda: 1))
+        self.assertTrue(rate_limiter.reserve_model(primary, 100, path=self.db, clock=lambda: 86401))
+        with open_store(self.db) as db:
+            self.assertEqual(db.execute("SELECT calls_used FROM api_usage WHERE utc_date='1970-01-02'").fetchone()[0], 1)
+        with patch.object(rate_limiter, "reserve_model", side_effect=[False, True]), \
+                patch.object(rate_limiter.requests, "post") as post:
+            post.return_value.status_code = 200
+            _, model = rate_limiter.call_model("code_3d", "test", {})
+            self.assertEqual(model, rate_limiter.MODEL_POOLS["code_3d"][1])
+
+    def test_code_3d_external_backup_triggers_when_gemini_pool_exhausted(self):
+        self.assertIn("gemini-3.5-flash-lite", rate_limiter.MODEL_POOLS["workhorse"])
+        self.assertIn("gemini-3.8-flash", rate_limiter.MODEL_POOLS["code_3d"])
+        self.assertIn("gemini-3.6-flash", rate_limiter.MODEL_POOLS["code_3d"])
+        with patch.object(rate_limiter, "reserve_model", return_value=False), \
+                patch.object(rate_limiter, "secret", side_effect=lambda k: "zai-key" if k == "ZAI_API_KEY" else ""), \
+                patch.object(rate_limiter.requests, "post") as post:
+            post.return_value.ok = True
+            post.return_value.json.return_value = {"choices": [{"message": {"content": "{\"ok\":true}"}}]}
+            resp, model = rate_limiter.call_model("code_3d", "test", {"contents": [{"parts": [{"text": "hi"}]}]})
+            self.assertEqual(model, "zai:glm-4.7-flash")
+            self.assertEqual(resp.json()["candidates"][0]["content"]["parts"][0]["text"], '{"ok":true}')
+
+    def test_minute_token_window_delays_even_below_rpm(self):
+        model = "gemma-4-31b-it"
+        now = [200.0]
+        def clock():
+            return now[0]
+        def sleep(delay):
+            now[0] += delay
+        with open_store(self.db) as db:
+            db.execute("INSERT INTO api_usage_events VALUES (?,?,?)", (model, 170, 10_000))
+        self.assertTrue(rate_limiter.reserve_model(model, 3000, path=self.db, clock=clock, sleep=sleep))
+        self.assertGreaterEqual(now[0], 230)
+
+    def test_partial_confirmation_is_retained_and_retry_only_verifies_existing_id(self):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(publish_lock, "TMP_RUNS", self.root / "runs"))
+            stack.enter_context(patch.object(publish_lock, "STATE_DIR", self.root / "state"))
+            preserve = stack.enter_context(patch.object(publish_lock, "_preserve"))
+            upload = stack.enter_context(patch.object(instagram_publish, "publish_destination",
+                                         side_effect=[{"id": "yt-id"}, {"id": "ig-id"}]))
+            yt = stack.enter_context(patch.object(youtube, "verify_published", return_value=True))
+            ig = stack.enter_context(patch.object(instagram_publish, "verify_published",
+                                      side_effect=["", "https://www.instagram.com/reel/test/"]))
+            stack.enter_context(patch.object(queue_publish, "qa_gate", return_value={"passed": True}))
+            stack.enter_context(patch.object(instagram_publish.shorts, "record_published_history"))
+            stack.enter_context(patch.object(instagram_publish.shorts, "record_platform_state"))
+            stack.enter_context(patch.object(instagram_publish, "caption", return_value="#shorts"))
+            run_id, job = publish_lock.new_run()
+            job.mkdir()
+            (job / "short.mp4").write_bytes(b"clip")
+            publish_lock.register(run_id, "both", database=self.db)
+            row = publish_lock.publish_run(run_id, database=self.db)
+            self.assertEqual((row["yt_state"], row["ig_state"]), ("published_verified", "uploaded"))
+            self.assertTrue(job.exists())
+            preserve.assert_not_called()
+            row = publish_lock.publish_run(run_id, database=self.db)
+            self.assertTrue(row["cleaned_at"])
+            self.assertFalse(job.exists())
+            self.assertEqual((upload.call_count, yt.call_count, ig.call_count), (2, 1, 2))
+
+    def test_draft_never_auto_cleans_and_private_archive_round_trips(self):
+        with patch.object(publish_lock, "TMP_RUNS", self.root / "runs"):
+            run_id, job = publish_lock.new_run()
+            job.mkdir()
+            (job / "short.mp4").write_bytes(b"clip")
+            (job / "metadata.json").write_text("{}", encoding="utf-8")
+            publish_lock.register(run_id, "draft", database=self.db)
+            self.assertFalse(publish_lock.cleanup_if_both_verified(run_id, database=self.db))
+            archive = self.root / "backup.zip"
+            publish_lock.pack_retry(run_id, archive)
+            with patch.object(publish_lock, "TMP_RUNS", self.root / "restored"):
+                publish_lock.restore_retry(run_id, archive)
+                self.assertEqual((publish_lock.workspace(run_id) / "job" / "short.mp4").read_bytes(), b"clip")

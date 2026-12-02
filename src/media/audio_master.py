@@ -1,6 +1,7 @@
 """Build and master a CPU-only soundtrack from local media or a MIDI score."""
 
 import argparse
+import asyncio
 import hashlib
 import io
 from pathlib import Path
@@ -16,7 +17,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from src.core.local_secrets import secret
+from src.core.local_secrets import flag, secret
 from src.core.paths import CACHE_DIR, ensure_repo_paths
 
 ensure_repo_paths()
@@ -193,7 +194,45 @@ def transition_cues(visual_timeline, outro):
     return [cue[:4] for cue in cues]
 
 
-def master(ffmpeg, narration, seconds, topic, theme, score, cues, *, visual_timeline=()):
+def lyria_track(destination, seconds, theme):
+    from google import genai
+    from google.genai import types
+    from src.core.rate_limiter import MODEL_POOLS, reserve_model
+
+    model = MODEL_POOLS["music"][0]
+    key = secret("GEMINI_FREE_API_KEY").strip()
+    if not key or not reserve_model(model, 180):
+        return False
+    byte_count = round(seconds * 48000) * 4
+
+    async def collect():
+        audio = bytearray()
+        async with genai.Client(api_key=key, http_options={"api_version": "v1beta"}).aio as client:
+            async with client.live.music.connect(model=f"models/{model}") as session:
+                await session.set_weighted_prompts(prompts=[types.WeightedPrompt(
+                    text=f"Instrumental documentary underscore. {theme}. Calm under narration. No voices.", weight=1)])
+                await session.play()
+                while len(audio) < byte_count:
+                    async for message in session.receive():
+                        content = message.server_content
+                        for chunk in (content.audio_chunks or ()) if content else ():
+                            audio.extend(chunk.data or b"")
+                        if len(audio) >= byte_count:
+                            break
+                    await asyncio.sleep(.02)
+        return audio
+
+    async def collect_bounded():
+        return await asyncio.wait_for(collect(), timeout=seconds * 1.5 + 25)
+
+    pcm = asyncio.run(collect_bounded())
+    with wave.open(str(destination), "wb") as track:
+        track.setparams((2, 2, 48000, 0, "NONE", "not compressed"))
+        track.writeframes(pcm[:byte_count])
+    return True
+
+
+def master(ffmpeg, narration, seconds, topic, theme, score, cues, *, visual_timeline=(), online_music=False):
     folder = CACHE / "music" / theme
     tracks = sorted(path for path in folder.glob("*") if path.suffix.lower() in {".mp3", ".wav"})
     if not tracks:
@@ -201,6 +240,13 @@ def master(ffmpeg, narration, seconds, topic, theme, score, cues, *, visual_time
                         if path.is_file() and path.suffix.lower() in {".mp3", ".wav"})
     source = random.Random(topic["id"]).choice(tracks) if tracks else None
     music = "local track" if source else "narration only"
+    if online_music and flag("ENABLE_LYRIA_REALTIME"):
+        try:
+            target = narration.with_name("lyria.wav")
+            if lyria_track(target, seconds, theme):
+                source, music = target, "Lyria RealTime"
+        except Exception as error:
+            print(f"Lyria unavailable ({type(error).__name__}); using local music.", file=sys.stderr)
     if not source:
         target = narration.with_name("score.wav")
         try:

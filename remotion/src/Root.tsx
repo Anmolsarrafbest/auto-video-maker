@@ -1,6 +1,5 @@
 import type {CSSProperties} from 'react';
 import {AbsoluteFill, Composition, interpolate, spring, useCurrentFrame, useVideoConfig} from 'remotion';
-import {VenusMotion} from './VenusMotion';
 
 const cyan = '#83efec';
 const amber = '#ffd07b';
@@ -103,9 +102,6 @@ const dimensions = {width: 1080, height: 1920, fps: 30};
 
 export function Root() {
   return <>
-    <Composition id="VenusMotion" component={VenusMotion} {...dimensions} durationInFrames={150}
-      defaultProps={{orbitDays: 225, spinDays: 243, orbitCue: .35, spinCue: 3.4, durationInFrames: 150}}
-      calculateMetadata={({props}) => ({durationInFrames: props.durationInFrames})} />
     <Composition id="StatCard" component={StatCard} {...dimensions} durationInFrames={105}
       defaultProps={{value: '9.2', unit: 'GHz', label: 'Peak core clock', durationInFrames: 105}}
       calculateMetadata={({props}) => ({durationInFrames: props.durationInFrames})} />
