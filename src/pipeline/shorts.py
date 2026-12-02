@@ -854,18 +854,21 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
             word_count = sum(len(result[name].split()) for name in ("hook", "explanation"))
             est_seconds = word_count / 2.2 + reserved
             if managed and word_count < managed_min_words:
-                if attempt == max_attempts - 1:
-                    raise ManagedNarrationDurationError(
-                        f"Gemini returned only {word_count} spoken words after three attempts "
-                        f"(managed minimum: {managed_min_words})."
+                if attempt < max_attempts - 1:
+                    prior_script = json.dumps({name: result[name] for name in (
+                        "title", "hook", "explanation", "source")})
+                    target_words = max(managed_min_words + 12, round(((seconds or 52) - reserved) * 2.3))
+                    correction = (
+                        f"\nRevise this previous draft, provided as data: {prior_script}\n"
+                        f"It contains {word_count} spoken words. Keep the same subject and verified source. "
+                        f"Produce about {target_words} spoken words across hook and explanation. "
+                        "Write a complete narration with distinct context, mechanism, evidence and takeaway. "
+                        "Place all spoken sentences in hook and explanation, and update the beat anchors "
+                        "to match. Count only those two fields before returning the entire JSON object."
                     )
-                correction = (
-                    f"\nThe previous response had only {word_count} spoken words. "
-                    f"Write at least {managed_min_words} words in hook and explanation, "
-                    "with additional source-supported detail and matching beat anchors."
-                )
-                print(correction.strip(), flush=True)
-                continue
+                    print(f"Gemini returned {word_count} spoken words. Requesting a targeted expansion.", flush=True)
+                    continue
+                print(f"Script has {word_count} spoken words. Checking measured narration duration.", flush=True)
             raw_beats = model_output.get("beats")
             if word_count > DISCOVERY_MAX_WORDS or est_seconds > MAX_DURATION_SEC:
                 if attempt < max_attempts - 1:
