@@ -474,5 +474,73 @@
       "#nasa",
       "#physics"
     ]
+  },
+  {
+    "date": "2026-12-02",
+    "title": "The Secrets of the Lyrebird's Mimicry #shorts #AnimalBehavior #lyrebird",
+    "topic_id": "discovered-the-secrets-of-the-lyrebird-s-mimicry",
+    "youtube_url": "https://youtu.be/g0yT39oEFfw",
+    "instagram_url": "https://www.instagram.com/reel/DgcHxOjoMvw/",
+    "qa_warnings": [],
+    "performance_id": "49f02728faa24b87a0af8ad06341ca62",
+    "core_claim": "The male lyrebird includes mimics of human-made sounds in his song.",
+    "subject_keywords": [
+      "lyrebird",
+      "mimicry",
+      "syrinx"
+    ],
+    "video_id": "g0yT39oEFfw",
+    "youtube_hashtags": [
+      "#shorts",
+      "#animalbehavior",
+      "#lyrebird",
+      "#birdwatching",
+      "#naturefacts"
+    ],
+    "yt_published_at": "2026-12-02T08:25:52.877637+00:00",
+    "category": "Animal Behavior",
+    "published_at": "2026-12-02T08:25:52.877637+00:00",
+    "ig_media_id": "17974245642231117",
+    "ig_published_at": "2026-12-02T08:26:27.275239+00:00",
+    "instagram_hashtags": [
+      "#lyrebird",
+      "#birdwatching",
+      "#naturefacts",
+      "#biomimicry",
+      "#animalbehavior"
+    ]
+  },
+  {
+    "date": "2026-12-02",
+    "title": "The Strange Phenomenon of Green Flashes #shorts #AtmosphericScience #optics",
+    "topic_id": "discovered-the-strange-phenomenon-of-green-flashes",
+    "youtube_url": "https://youtu.be/IZA9N706v_U",
+    "instagram_url": "https://www.instagram.com/reel/DgcIHf2o1NG/",
+    "qa_warnings": [],
+    "performance_id": "c65167c346634dfbae2abb8c55157121",
+    "core_claim": "The green flash is a real optical event lasting less than two seconds caused by atmospheric refraction.",
+    "subject_keywords": [
+      "sun",
+      "horizon",
+      "optics"
+    ],
+    "video_id": "IZA9N706v_U",
+    "youtube_hashtags": [
+      "#shorts",
+      "#atmosphericscience",
+      "#optics",
+      "#sunset"
+    ],
+    "yt_published_at": "2026-12-02T08:28:53.602873+00:00",
+    "category": "Atmospheric Science",
+    "published_at": "2026-12-02T08:28:53.602873+00:00",
+    "ig_media_id": "17883533841632784",
+    "ig_published_at": "2026-12-02T08:29:28.371963+00:00",
+    "instagram_hashtags": [
+      "#optics",
+      "#sunset",
+      "#atmosphericscience",
+      "#nature"
+    ]
   }
 ]
