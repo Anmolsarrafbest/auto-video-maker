@@ -1,5 +1,8 @@
 """Local rate-limit spacing, daily quota caps, and HTTP backoff for free-tier APIs."""
 
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import json
 import os
@@ -11,20 +14,26 @@ from zoneinfo import ZoneInfo
 
 from filelock import FileLock
 import requests
+from urllib3.util import Timeout as HttpTimeout
 
+from src.core.gemini_models import (DISCOVERY_LITE_MODELS, FLASH_36, FLASH_38, FLASH_LITE, FLASH_LITE_ALTERNATE, HYDROGEN,
+                                    MODEL_BLACKLIST, MODEL_BUDGETS, MODEL_POOLS)
 from src.core.local_secrets import secret
 from src.core.paths import STATE_DIR as _DEFAULT_STATE_DIR
 
 STATE_DIR = _DEFAULT_STATE_DIR
 QUOTA_FILE = STATE_DIR / "quota_usage.json"
 QUOTA_LOCK = STATE_DIR / "quota_usage.lock"
+DISCOVERY_BUDGET = ContextVar("discovery_gemini_budget", default=None)
+FAILOVER_STATUS = (403, 404, 429, 500, 502, 503, 504)
+DISCOVERY_LITE_STAGES = {"topic", "beats", "beat0_repair"}
 
 PROVIDER_LIMITS = {
-    "gemini-3.1-flash-lite": {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
-    "gemini-3.5-flash-lite": {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
-    "gemini-4-hydrogen": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
-    "gemini-3.8-flash": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
-    "gemini-3.6-flash": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    FLASH_LITE: {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
+    FLASH_LITE_ALTERNATE: {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
+    HYDROGEN: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    FLASH_38: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    FLASH_36: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
     "pixabay": {"min_interval": 0.7, "daily_cap": None, "warn_at": None},
     "coverr": {"min_interval": 0.5, "daily_cap": None, "warn_at": None, "hourly_cap": 50},
     "cloudflare_flux": {"min_interval": 0.5, "daily_cap": 24, "warn_at": None},
@@ -37,54 +46,29 @@ PROVIDER_LIMITS = {
     "instagram_comments": {"min_interval": .5, "daily_cap": 30, "warn_at": 24},
 }
 
-# Project ceilings, not a statement of the quotas assigned to Google accounts.
-MODEL_POOLS = {
-    "embed": ("gemini-embedding-2", "gemini-embedding-001"),
-    "decide": ("gemini-decision-1",),
-    "workhorse": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
-    "code_3d": ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-2.5-flash"),
-    "patch_small": ("gemma-4-31b-it", "gemma-4-26b-a4b-it"),
-    "music": ("lyria-realtime-exp",),
-}
-MODEL_BUDGETS = {
-    "gemini-embedding-2": (100, 30000, 1000, .6), "gemini-embedding-001": (100, 30000, 1000, .6),
-    "gemini-decision-1": (200, 50000, 10000, .3),
-    "gemini-3.1-flash-lite": (15, 250000, 500, 4.5), "gemini-3.5-flash-lite": (15, 250000, 500, 4.5),
-    "gemini-2.5-flash-lite": (10, 250000, 20, 7),
-    "gemini-4-hydrogen": (5, 250000, 20, 14), "gemini-3.8-flash": (5, 250000, 20, 14),
-    "gemini-3.6-flash": (5, 250000, 20, 14), "gemini-3-flash-preview": (5, 250000, 20, 14),
-    "gemini-2.5-flash": (5, 250000, 20, 14),
-    "gemma-4-31b-it": (30, 16000, 14400, 2.5), "gemma-4-26b-a4b-it": (30, 16000, 14400, 2.5),
-    "lyria-realtime-exp": (15, 16000, 1500, 4.5),
-}
-MODEL_BLACKLIST = frozenset({
-    "genie-4", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-omni-1.2-flash",
-    "gemini-nano-banana-2.1", "nano-banana-2", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-pro-tts",
-    "gemini-2-flash", "gemini-2-flash-lite", "deep-research-pro-preview", "lyria-3-clip", "computer-use-preview",
-})
-
-
 def check_model(model):
     if model and model.casefold().removeprefix("models/") in MODEL_BLACKLIST:
         raise ValueError(f"Model {model} is disabled by the free-only router.")
 
 
-def reserve_model(model, tokens, *, path=None, clock=time.time, sleep=time.sleep):
+def reserve_model(model, tokens, *, path=None, clock=time.time, sleep=time.sleep, stage="other", wait_seconds=65):
     """Reserve an attempt transactionally, including concurrent workers on the same SQLite store."""
     from src.analytics.analytics_store import open_store
 
     check_model(model)
+    if model not in MODEL_BUDGETS:
+        raise ValueError(f"No configured quota for model {model}.")
     rpm, tpm, rpd, spacing = MODEL_BUDGETS[model]
     limit = int(tpm * .75)
     if tokens > limit:
         return False
-    deadline = clock() + 65
+    deadline = clock() + wait_seconds
     while clock() <= deadline:
         now = clock()
         date = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
-        with open_store(path) as db:
+        with open_store(path, timeout=min(20, max(0, deadline - now))) as db:
             db.execute("BEGIN IMMEDIATE")
-            daily = db.execute("SELECT calls_used FROM api_usage WHERE utc_date=? AND model_id=?",
+            daily = db.execute("SELECT COALESCE(SUM(calls_used), 0) FROM api_usage WHERE utc_date=? AND model_id=?",
                                (date, model)).fetchone()
             if daily and daily[0] >= int(rpd * .8):
                 return False
@@ -95,11 +79,16 @@ def reserve_model(model, tokens, *, path=None, clock=time.time, sleep=time.sleep
             if events and (len(events) >= rpm or sum(event[1] for event in events) + tokens > limit):
                 delay = max(delay, events[0][0] + 60 - now)
             if delay <= 0:
-                db.execute("""INSERT INTO api_usage VALUES (?, ?, 1, ?)
-                    ON CONFLICT(utc_date,model_id) DO UPDATE SET calls_used=calls_used+1,tokens_est=tokens_est+excluded.tokens_est""",
-                           (date, model, tokens))
+                if clock() > deadline:
+                    return False
+                db.execute("""INSERT INTO api_usage (utc_date, model_id, stage, calls_used, tokens_est) VALUES (?, ?, ?, 1, ?)
+                    ON CONFLICT(utc_date,model_id,stage) DO UPDATE SET calls_used=calls_used+1,tokens_est=tokens_est+excluded.tokens_est""",
+                           (date, model, stage, tokens))
                 db.execute("INSERT INTO api_usage_events VALUES (?,?,?)", (model, now, tokens))
                 return True
+        remaining = deadline - clock()
+        if delay + .02 >= remaining:
+            return False
         sleep(min(delay + .02, 60))
     return False
 
@@ -141,7 +130,87 @@ def _openai_compat_fallback(payload, timeout):
     return None
 
 
-def call_model(role, api_key, payload, *, model=None, timeout=40):
+class DiscoveryGeminiBudget:
+    """Limit retries, time and failing Gemini models within a discovery batch."""
+
+    def __init__(self, *, clock=time.monotonic, sleep=time.sleep):
+        self.clock = clock
+        self.sleep = sleep
+        self.failures = Counter()
+        self.calls = Counter()
+        self.cooldown = {}
+
+    def usage(self):
+        return [{"stage": stage, "model_id": model, "calls_used": count}
+                for (stage, model), count in sorted(self.calls.items())]
+
+    def request(self, stage, pool, send, tokens, *, timeout):
+        start = self.clock()
+        deadline = start + 90
+        last = None
+        attempt = transient_failures = 0
+        backoff = 0
+        for model in pool:
+            while self.failures[model] < 2 and self.clock() >= self.cooldown.get(model, 0):
+                remaining = deadline - self.clock()
+                if remaining <= backoff + 1:
+                    break
+                if backoff:
+                    self.sleep(backoff)
+                    backoff = 0
+                if not reserve_model(model, tokens, stage=stage, wait_seconds=deadline - self.clock() - 1,
+                                     sleep=self.sleep):
+                    break
+                remaining = deadline - self.clock()
+                if remaining <= 0:
+                    break
+                attempt += 1
+                self.calls[stage, model] += 1
+                tag = f"[{stage}] model={model} attempt={attempt}"
+                print(f"{tag} elapsed_seconds={self.clock() - start:.2f} request", flush=True)
+                try:
+                    response = send(model, HttpTimeout(total=remaining, connect=4, read=min(timeout, 22)))
+                except (requests.Timeout, requests.ConnectionError) as error:
+                    outcome = type(error).__name__
+                    status = None
+                else:
+                    status = response.status_code
+                    outcome = f"HTTP {status}"
+                    last = response, model
+                print(f"{tag} elapsed_seconds={self.clock() - start:.2f} response={outcome}", flush=True)
+                if status is not None and status < 400:
+                    return last
+                self.failures[model] += 1
+                if self.failures[model] == 2:
+                    print(f"[{stage}] {model} paused for the rest of the discovery batch.", flush=True)
+                if status is not None and status not in FAILOVER_STATUS:
+                    return last
+                if status in (403, 404, 429):
+                    if status == 429:
+                        try:
+                            delay = max(0, float(response.headers.get("Retry-After", "60")))
+                        except (TypeError, ValueError):
+                            delay = 60
+                        self.cooldown[model] = self.clock() + delay
+                    break
+                transient_failures += 1
+                if transient_failures >= 3:
+                    return last
+                backoff = (5, 15)[transient_failures - 1]
+        return last
+
+
+@contextmanager
+def discovery_gemini_batch():
+    budget = DiscoveryGeminiBudget()
+    token = DISCOVERY_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        DISCOVERY_BUDGET.reset(token)
+
+
+def call_model(role, api_key, payload, *, model=None, timeout=40, stage=None):
     """Make a guarded request through a documented, allowlisted REST endpoint."""
     check_model(model)
     pool = MODEL_POOLS[role]
@@ -163,9 +232,8 @@ def call_model(role, api_key, payload, *, model=None, timeout=40):
     if role == "patch_small" and estimated >= 3500:
         raise ValueError("Patch prompts must be under 3,500 estimated tokens.")
     base = "https://generativelanguage.googleapis.com/v1beta"
-    for candidate in (model,) if model else pool:
-        if not reserve_model(candidate, estimated):
-            continue
+
+    def send(candidate, request_timeout):
         data = dict(payload)
         if role == "decide":
             data["model"] = candidate
@@ -179,13 +247,64 @@ def call_model(role, api_key, payload, *, model=None, timeout=40):
                 url = f"{base}/models/{candidate}:embedContent"
         else:
             url = gemini_endpoint(candidate)
-        try:
-            response = requests.post(url, headers={"x-goog-api-key": api_key}, json=data, timeout=timeout)
-        except (requests.Timeout, requests.ConnectionError):
-            continue
-        last = response, candidate
-        if response.status_code not in (403, 404, 429, 500, 502, 503, 504):
-            return last
+        return requests.post(url, headers={"x-goog-api-key": api_key}, json=data, timeout=request_timeout)
+
+    candidates = (model,) if model else pool
+    batch = DISCOVERY_BUDGET.get()
+    if stage is not None or batch is not None:
+        batch = batch or DiscoveryGeminiBudget()
+        if stage in DISCOVERY_LITE_STAGES or (role == "code_3d" and not model):
+            candidates = DISCOVERY_LITE_MODELS
+        if stage not in ("script", "revise"):
+            candidates = tuple(candidate for candidate in candidates if MODEL_BUDGETS[candidate][2] > 20)
+        result = batch.request(stage or role, candidates, send, estimated, timeout=timeout)
+        if result is not None and result[0].ok:
+            return result
+        if role == "code_3d" and not model:
+            if backup := _openai_compat_fallback(payload, timeout):
+                return backup
+        if result is not None:
+            return result
+        raise ValueError(f"No model available within the {stage or role} time or quota budget.")
+
+    for candidate in candidates:
+        retry_delays = ()
+        if role == "script_default":
+            retry_delays = (30, 60, 120, 180)
+        elif role in ("script", "code_3d") and candidate == HYDROGEN:
+            retry_delays = (30, 45, 60, 90)
+        max_attempts = len(retry_delays) + 1
+        for attempt in range(max_attempts):
+            if not reserve_model(candidate, estimated):
+                break
+            retry_after = ""
+            try:
+                response = send(candidate, timeout)
+            except (requests.Timeout, requests.ConnectionError) as error:
+                reason = type(error).__name__
+                status = None
+            else:
+                status = response.status_code
+                last = response, candidate
+                if status not in FAILOVER_STATUS:
+                    return last
+                reason = f"HTTP {status}"
+                if attempt + 1 < max_attempts:
+                    retry_after = response.headers.get("Retry-After", "")
+            if role in ("script", "script_default", "script_narration"):
+                print(f"Script model {candidate} failed ({reason}).", flush=True)
+            if attempt + 1 == max_attempts or status in (403, 404):
+                break
+            delay = max(60 if status == 429 else 0, retry_delays[attempt])
+            try:
+                delay = max(delay, float(retry_after))
+            except (TypeError, ValueError):
+                pass
+            if delay > (300 if role in ("script_default", "script_narration") else 120):
+                print(f"{candidate} requested a {delay:g}s cooldown beyond this retry window.", flush=True)
+                break
+            print(f"{candidate}: waiting {delay:g}s before attempt {attempt + 2}/{max_attempts}.", flush=True)
+            time.sleep(delay)
     if role == "code_3d" and not model:
         if backup := _openai_compat_fallback(payload, timeout):
             return backup
@@ -200,7 +319,7 @@ def model_usage():
     day = datetime.now(timezone.utc).date().isoformat()
     with open_store() as db:
         return [dict(row) for row in db.execute(
-            "SELECT model_id,calls_used,tokens_est FROM api_usage WHERE utc_date=? ORDER BY model_id", (day,))]
+            "SELECT stage,model_id,calls_used,tokens_est FROM api_usage WHERE utc_date=? ORDER BY stage,model_id", (day,))]
 
 
 def _today():
@@ -309,7 +428,7 @@ def reserve_slot(provider_id, *, fallback_provider=None):
 
 def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fallback_url=None,
                          fallback_timeout=None, max_retries=3, **kwargs):
-    """Send an HTTP request under rate-limit spacing with exponential backoff and fallback on 429/503/timeouts."""
+    """Space HTTP requests and switch models on unavailable endpoints, overload or timeouts."""
     active = reserve_slot(provider_id, fallback_provider=fallback_provider)
     target_url = fallback_url if (active != provider_id and fallback_url) else url
     sender = {"GET": requests.get, "POST": requests.post}.get(method.upper())
@@ -341,9 +460,11 @@ def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fa
             if active != provider_id and fallback_url:
                 target_url = fallback_url
             continue
-        if response.status_code not in (429, 503) or attempt == max_retries:
+        can_fallback = fallback_provider and active != fallback_provider and fallback_url
+        if (attempt == max_retries or response.status_code not in (404, 429, 503)
+                or (response.status_code == 404 and not can_fallback)):
             return response, active
-        if fallback_provider and active != fallback_provider and fallback_url:
+        if can_fallback:
             print(f"{active} returned HTTP {response.status_code}; switching to {fallback_provider}.",
                   file=sys.stderr, flush=True)
             active = reserve_slot(fallback_provider)
@@ -373,8 +494,10 @@ def gemini_endpoint(model):
     return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
-def call_gemini(api_key, payload, *, model="gemini-3.1-flash-lite", fallback_model=None, timeout=40):
+def call_gemini(api_key, payload, *, model=FLASH_LITE, fallback_model=None, timeout=40):
     """Send one rate-limited Gemini generateContent call, returning (response, active_model)."""
+    if DISCOVERY_BUDGET.get() is not None and model in DISCOVERY_LITE_MODELS:
+        return call_model("discovery_lite", api_key, payload, timeout=timeout, stage="visual_relevance")
     fallback_url = gemini_endpoint(fallback_model) if fallback_model else None
     return request_with_backoff(
         "POST",

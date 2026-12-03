@@ -11,6 +11,14 @@ import sqlite3
 from src.core.local_secrets import secret
 from src.core.paths import STATE_DIR
 
+API_USAGE_SCHEMA = """
+    CREATE TABLE IF NOT EXISTS api_usage (
+        utc_date TEXT NOT NULL, model_id TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'other',
+        calls_used INTEGER NOT NULL DEFAULT 0, tokens_est INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (utc_date, model_id, stage)
+    )
+"""
+
 
 def store_path():
     configured = secret("PERFORMANCE_DB_PATH").strip()
@@ -25,19 +33,14 @@ def normalize_category(value):
 
 
 @contextmanager
-def open_store(path=None):
+def open_store(path=None, *, timeout=20):
     path = Path(path) if path is not None else store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=20)) as db, db:
+    with closing(sqlite3.connect(path, timeout=timeout)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA secure_delete=ON")
-        db.executescript("""
-            CREATE TABLE IF NOT EXISTS api_usage (
-                utc_date TEXT NOT NULL, model_id TEXT NOT NULL,
-                calls_used INTEGER NOT NULL DEFAULT 0, tokens_est INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (utc_date, model_id)
-            );
+        db.executescript(API_USAGE_SCHEMA + ";" + """
             CREATE TABLE IF NOT EXISTS api_usage_events (
                 model_id TEXT NOT NULL, started_at REAL NOT NULL, tokens_est INTEGER NOT NULL
             );
@@ -52,7 +55,7 @@ def open_store(path=None):
                 video_id TEXT PRIMARY KEY, title TEXT NOT NULL, raw_category TEXT,
                 normalized_category TEXT, voice_preset TEXT, hook_text TEXT,
                 runtime_sec REAL, visual_timeline_json TEXT, actual_video_clip_sec REAL,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL, prompt_version TEXT
             );
             CREATE TABLE IF NOT EXISTS platform_receipts (
                 video_id TEXT REFERENCES videos, platform TEXT NOT NULL,
@@ -85,11 +88,21 @@ def open_store(path=None):
                 FOREIGN KEY (video_id, platform) REFERENCES platform_receipts
             );
         """)
+        if "stage" not in {row["name"] for row in db.execute("PRAGMA table_info(api_usage)")}:
+            db.execute("BEGIN IMMEDIATE")
+            if "stage" not in {row["name"] for row in db.execute("PRAGMA table_info(api_usage)")}:
+                db.execute("ALTER TABLE api_usage RENAME TO api_usage_legacy")
+                db.execute(API_USAGE_SCHEMA)
+                db.execute("""INSERT INTO api_usage (utc_date, model_id, calls_used, tokens_est)
+                              SELECT utc_date, model_id, calls_used, tokens_est FROM api_usage_legacy""")
+                db.execute("DROP TABLE api_usage_legacy")
+            db.commit()
         columns = {row["name"] for row in db.execute("PRAGMA table_info(videos)")}
-        for name in ("actual_video_clip_pct", "explanation_video_clip_sec", "explanation_video_clip_pct"):
+        for name, sql_type in {"actual_video_clip_pct": "REAL", "explanation_video_clip_sec": "REAL",
+                               "explanation_video_clip_pct": "REAL", "prompt_version": "TEXT"}.items():
             if name not in columns:
                 try:
-                    db.execute(f"ALTER TABLE videos ADD COLUMN {name} REAL")
+                    db.execute(f"ALTER TABLE videos ADD COLUMN {name} {sql_type}")
                 except sqlite3.OperationalError:
                     if name not in {row["name"] for row in db.execute("PRAGMA table_info(videos)")}:
                         raise
@@ -107,8 +120,8 @@ def upsert_video(db, video_id, metadata, created_at):
     db.execute("""
         INSERT INTO videos (video_id, title, raw_category, normalized_category, voice_preset, hook_text,
                             runtime_sec, visual_timeline_json, actual_video_clip_sec, created_at,
-                            actual_video_clip_pct, explanation_video_clip_sec, explanation_video_clip_pct)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            actual_video_clip_pct, explanation_video_clip_sec, explanation_video_clip_pct, prompt_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(video_id) DO UPDATE SET
             title=COALESCE(NULLIF(excluded.title, ''), videos.title),
             raw_category=COALESCE(excluded.raw_category, videos.raw_category),
@@ -120,13 +133,14 @@ def upsert_video(db, video_id, metadata, created_at):
             actual_video_clip_sec=COALESCE(excluded.actual_video_clip_sec, videos.actual_video_clip_sec),
             actual_video_clip_pct=COALESCE(excluded.actual_video_clip_pct, videos.actual_video_clip_pct),
             explanation_video_clip_sec=COALESCE(excluded.explanation_video_clip_sec, videos.explanation_video_clip_sec),
-            explanation_video_clip_pct=COALESCE(excluded.explanation_video_clip_pct, videos.explanation_video_clip_pct)
+            explanation_video_clip_pct=COALESCE(excluded.explanation_video_clip_pct, videos.explanation_video_clip_pct),
+            prompt_version=COALESCE(excluded.prompt_version, videos.prompt_version)
     """, (video_id, metadata.get("title") or "", category, normalize_category(category) or None,
           production.get("kokoro_voice") or production.get("voice"),
           (metadata.get("narration") or [None])[0], metadata.get("duration_seconds"),
           json.dumps(timeline) if timeline else None, clip_sec, created_at,
           metadata.get("actual_video_clip_pct"), metadata.get("explanation_video_clip_sec"),
-          metadata.get("explanation_video_clip_pct")))
+          metadata.get("explanation_video_clip_pct"), metadata.get("prompt_version")))
 
 
 def video_key(topic_id, title, date):

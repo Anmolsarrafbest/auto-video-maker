@@ -150,10 +150,24 @@ python -m src.pipeline.shorts publish-run --retry-run-id <run_id>
 Managed dual-platform runs keep their workspace until YouTube confirms a processed, public upload and
 Instagram returns the Reel's permalink and timestamp. When both are verified, the job preserves a bounded
 metadata file and five JPEG review frames under `output/verified/<run_id>`. Draft and single-platform
-workspaces stay on disk. Hosted discovery uses `template` mode when `ENABLE_THREEJS=true` and saves retained
+workspaces stay on disk. Hosted discovery uses `ephemeral` mode when `ENABLE_THREEJS=true` and saves retained
 workspaces as private release assets when the private performance store is configured.
 
 The Director uses `GEMINI_FREE_API_KEY` for supported free model pools with local SQLite usage ceilings.
+Discovery uses three requests for a draft that passes on the first try. Flash-Lite picks a topic,
+the pipeline fetches at least 120 words of article text, Gemini 3 Flash Preview writes the narration
+with Flash-Lite available as fallback, and Flash-Lite plans visuals from the finished narration.
+A 50–52 second draft targets 110–120 spoken words and accepts 105–125. The writer gets one revision for
+word count, style or evidence violations. An unresolved issue leaves the draft in `pending_approval`.
+Discovery requires approval for unchecked claims, and flags always block unattended publication.
+The storyboard uses 9–11 beats with up to 14 words per planned beat at this duration. After narration alignment,
+long beats get one timing-aware storyboard retry if the retry is still available and the cuts can fit.
+The renderer can split or reframe longer beats to keep individual shots at or below 6.5 seconds.
+Source rejection can trigger one more topic-picker request. These logical request counts exclude HTTP
+retries, discarded pitches, analytics, visual selection and Three.js generation.
+The versioned prompts live in `prompts/`. Discovery records `prompt_version` in the draft and the analytics database.
+Gemini 4 Hydrogen is preferred for custom Three.js modules. Three.js captures at up to 30 FPS
+with a 15-minute capture timeout per attempt. The final export uses the configured Shorts frame rate.
 An offline managed pilot requires no API calls and exercises the four routes with reviewed local assets.
 For experimental Lyria RealTime, install `google-genai` separately and set `ENABLE_LYRIA_REALTIME=true` only
 on a project with suitable free access. Local music remains the fallback. Windows hardware encoding and
@@ -219,14 +233,16 @@ Set `NARRATION_SPEED` in `.env` or as a GitHub Actions variable to tune it.
 The measured narration determines the export length, with two seconds reserved
 for the follow card in regular mode. The target, actual duration, and
 narration end time are recorded in `metadata.json`. Successful Gemini discovery drafts
-also include `gemini-discovery.json` with the accepted request body and model
-response for inspection. The file contains no API key.
+also include `gemini-discovery.json` with the topic picker, narration and storyboard
+requests and responses, along with any accepted revisions. The file contains no API key.
 
 Each generation run creates one `output/output_YYYY-MM-DD_HH-MM-SS_microseconds_IST/`
 folder. A batch puts all its draft folders under that timestamp. Publishing
 commands still accept the individual draft folder name for older and newer drafts.
 Gemini batches also include `gemini-requests.json` with the request bodies sent
 for each draft, including retries. API keys are kept out of that file.
+Failed slots are recorded with a short traceback in the batch summary. The console keeps the full traceback,
+and `NTFY_TOPIC` enables failure and pending-approval alerts through ntfy.
 
 For a documented event, discovery looks for event-specific archival media first.
 If the archive search comes up short, it can use relevant stock footage and labels
@@ -485,6 +501,9 @@ python -m src.publishing.queue_publish status
 ```
 
 Use `python -m src.publishing.queue_publish prepare --count 4` to prepare a mixed batch of unused topics. Preview each MP4 in `output/` and confirm its factual claim, source, and visuals. Approve individual drafts after checking them. Editing the video or metadata clears the effective approval until you approve again.
+
+For a pending discovery draft, run `python -m src.publishing.queue_publish approve <job-or-run-id>` after review.
+For a managed upload, resume with `python -m src.pipeline.shorts publish-run --retry-run-id <run-id>`.
 
 To update older unpublished drafts after installing the voice set, run `python -m src.publishing.queue_publish refresh`. Older media and any prior approvals are saved in `state/previous-renders/`. Review the new version as its own draft. At review time, check that the explanation or demonstration teaches something distinct. A change of voice, music, or colors alone is not an editorial reason to publish.
 

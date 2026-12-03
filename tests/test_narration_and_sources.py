@@ -11,10 +11,74 @@ import wave
 from src.analytics import analytics_store
 from src.core import rate_limiter
 from src.media import audio_master, local_voices, render, visuals
-from src.pipeline import shorts
+from src.pipeline import research, shorts
+from src.pipeline.discovery_numbers import article_numbers
+from src.pipeline.discovery_prompts import script_violations
 
 
 class SourcingTests(unittest.TestCase):
+    def test_source_requires_an_http_200_page_and_usable_relevant_text(self):
+        page = {"title": "Lunar phases", "pageid": 1, "fullurl": "https://en.wikipedia.org/wiki/Lunar_phase"}
+        page_response = Mock(status_code=503)
+        page_response.__enter__ = Mock(return_value=page_response)
+        page_response.__exit__ = Mock(return_value=False)
+        with patch.object(research, "_wiki_query", return_value=[page]) as query, \
+                patch.object(research.requests, "get", return_value=page_response) as get:
+            with self.assertRaisesRegex(ValueError, "No reachable source"):
+                research.find_source("lunar phases", accept_title=bool)
+        self.assertEqual(query.call_count, 1)
+        self.assertTrue(get.call_args.kwargs["headers"]["User-Agent"])
+        page_response.status_code = 200
+        for extract in ("Astronomers observed lunar phases.", "Astronomers observed lunar phases. " * 35):
+            with patch.object(research, "_wiki_query", side_effect=[[page], [{"extract": extract}]]), \
+                    patch.object(research.requests, "get", return_value=page_response):
+                with self.assertRaisesRegex(ValueError, "No reachable source"):
+                    research.find_source("lunar phases", accept_title=bool, angle="Describe the event of 1973.")
+
+    def test_narration_checks_word_boundaries_and_sourced_numbers(self):
+        source = 'They watched the dance in 1973. A merely curious bee goes first.'
+        draft = {"hook": "A merely curious bee goes first.",
+                 "explanation": "They watched the dance in nineteen seventy-three.",
+                 "core_claim": "A merely curious bee goes first.", "evidence_excerpt": "A merely curious bee goes first."}
+        self.assertEqual(script_violations(draft, source, 1, 30, shorts.BANNED_OPENERS), [])
+        checked = script_violations({**draft, "explanation": "One brilliant bee moved three meters in 1974."},
+                                    source, 1, 30, shorts.BANNED_OPENERS)
+        self.assertTrue(any("banned wording" in issue for issue in checked))
+        self.assertTrue(any("3, 1974" in issue for issue in checked))
+    def test_source_gate_retries_the_picker_without_reusing_the_weak_topic(self):
+        pitches = [{"topic": title, "angle": "Study a natural process.", "category": "Nature", "source_search_query": query}
+                   for title, query in [("Ocean vents", "deep ocean vents"), ("Coral reefs", "coral reef growth")]]
+        sources = [{"text": "Brief text."}, {"text": "A coral reef can grow slowly over a very long period. " * 12,
+                                             "title": "Coral reef", "kind": "primary"}]
+        with patch.object(shorts, "request_discovery_json", side_effect=[{"response": p} for p in pitches]) as ask, \
+                patch.object(research, "find_source", side_effect=sources):
+            pitch, source, _, first = shorts.pick_discovery_topic("key", 52, {}, [], None, None, [])
+        self.assertEqual(pitch["topic"], "Coral reefs")
+        self.assertEqual(source, sources[1])
+        self.assertEqual(first["response"], pitches[0])
+        self.assertIn('"avoid_list": ["Ocean vents"]', ask.call_args.args[2])
+
+    def test_spoken_numbers_match_article_years_decimals_and_scales(self):
+        spoken = "Nineteen oh three. Nineteen seventy-three. Two point five million. One thousand and eight."
+        self.assertEqual(article_numbers(spoken), article_numbers("1903. 1973. 2,500,000. 1008."))
+        self.assertTrue(article_numbers("three million") - article_numbers("2,500,000"))
+
+    def test_discovery_uses_relevant_primary_text_when_available(self):
+        summary = "Water bubbles rise over the volcano. " * 12
+        source_text = "Researchers followed the underwater volcano's bubbles as the water rose. " * 14
+        page = {"title": "Underwater volcano", "pageid": 1, "extract": summary,
+                "fullurl": "https://en.wikipedia.org/wiki/Underwater_volcano"}
+        primary_url = "https://www.usgs.gov/volcanoes/underwater"
+        links = [{"extlinks": [{"url": "https://example.org/volcano"}, {"url": primary_url}]}]
+        with patch.object(research, "_verified_wiki_page", return_value=True), \
+                patch.object(research, "_wiki_query", side_effect=[[page], links]), \
+                patch.object(visuals, "fetch_evidence_text", return_value=source_text) as fetch:
+            result = research.find_source("underwater volcano", accept_title=lambda title: True)
+        fetch.assert_called_once_with(primary_url)
+        self.assertEqual(result["url"], primary_url)
+        self.assertEqual(result["text"], source_text.strip())
+        self.assertEqual(result["kind"], "primary")
+
     def test_hosted_quota_survives_reopening_sqlite(self):
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
             path = Path(folder) / "performance.db"

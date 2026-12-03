@@ -16,6 +16,35 @@ class VisualDirectorTests(unittest.TestCase):
             ordered = director.rank_candidates("test", "topic", [{"title": "first"}, {"title": "second"}])
             self.assertEqual(ordered[0]["title"], "second")
             self.assertEqual(audit[0]["model"], "embedding")
+        with patch.object(director, "vectors", return_value=([[1, 0], [0, 1]], "gemini-embedding-2")) as vec:
+            director.duplicate_topic("test", "planet", ["other"], [])
+            self.assertTrue(vec.call_args.args[1][0].startswith("task: sentence similarity | query: "))
+            director.rank_candidates("test", "planet", [{"title": "a"}, {"title": "b"}])
+            self.assertFalse(vec.call_args.args[1][0].startswith("task: "))
+
+    def test_whole_edit_uses_timed_narration_and_rejects_unavailable_routes(self):
+        spans = {
+            0: ({"start_time": 0, "anchor_text": "see the shrimp"}, 3),
+            1: ({"start_time": 3, "anchor_text": "watch the spring", "threejs_spec": {"template": "cutaway_diagram"}}, 6),
+        }
+        storyboard = {0: {"kind": "video", "path": "shrimp.mp4"}}
+        model_reply = {"cuts": [
+            {"beat_id": 0, "route": "original_clean", "reason": "Shows the strike", "source_position": "middle"},
+            {"beat_id": 0, "route": "pure_3d_scene"},
+            {"beat_id": 1, "route": "pure_3d_scene"},
+            {"beat_id": 999, "route": "original_clean"},
+        ]}
+        audit = []
+        with patch.object(director, "thumbnail", return_value=Image.new("RGB", (16, 16))), \
+                patch.object(director, "json_prompt", return_value=(model_reply, "flash-lite")) as prompt:
+            cuts = director.plan_edit("ffmpeg", "test", {"title": "Shrimp strike"},
+                                      [{"text": "Watch how the spring releases", "start": 3, "end": 6}],
+                                      spans, storyboard, audit, outro=6, can_render_3d=True)
+        self.assertEqual(cuts, {0: {"route": "original_clean", "source_position": "middle"},
+                                1: {"route": "pure_3d_scene"}})
+        self.assertIn("Watch how the spring releases", prompt.call_args.args[2])
+        self.assertEqual(len(prompt.call_args.kwargs["parts"]), 2)
+        self.assertEqual(audit[0]["reason"], "Shows the strike")
 
     def test_all_visual_routes_and_decision_rejection(self):
         beat = {"beat_id": 1, "visual_mode": "threejs", "threejs_spec": {"effect": "orbit_highlight"}}

@@ -48,8 +48,15 @@ def parse_idea(raw):
     if not re.fullmatch(r"[A-Za-z][A-Za-z &'-]{0,31}", category) or sum(len(line.split()) for line in (hook, explanation)) > int(seconds * 2.85):
         raise ValueError("Use a short topic category and narration that fits the runtime.")
     visuals.validate_reference(source)
+    real_event = value.get("real_event", False)
+    if not isinstance(real_event, bool):
+        raise ValueError("Provide real_event as true or false.")
+    event_year = value.get("event_year", "")
+    if event_year != "" and (not isinstance(event_year, str) or not re.fullmatch(r"[12]\d{3}", event_year)):
+        raise ValueError("Provide event_year as a four-digit string.")
     if modern:
-        visual_beats = validate_visual_beats(value["beats"], [hook, explanation], seconds)
+        visual_beats = validate_visual_beats(value["beats"], [hook, explanation], seconds,
+                                             archival_fallback=real_event or bool(event_year) or "histor" in category.casefold())
         icon = visuals.shot_search_fields({"icon_query": value.get("icon_query")}, title, [])["icon_query"]
         visual_plan = {"beats": visual_beats, "icon_query": icon}
         visual_text = [icon, *visual_beat_text(visual_beats)]
@@ -64,12 +71,6 @@ def parse_idea(raw):
         visual_plan = {"shots": [shot.strip() for shot in shots], **search_fields}
         visual_text = [*shots, *search_fields["shot_queries"], search_fields["icon_query"]]
     labels = [field("opening_label", 38), field("payoff_label", 38)]
-    real_event = value.get("real_event", False)
-    if not isinstance(real_event, bool):
-        raise ValueError("Provide real_event as true or false.")
-    event_year = value.get("event_year", "")
-    if event_year != "" and (not isinstance(event_year, str) or not re.fullmatch(r"[12]\d{3}", event_year)):
-        raise ValueError("Provide event_year as a four-digit string.")
     if shorts.EXCLUDED_TOPICS.search(" ".join([category, title, hook, explanation, *labels, *visual_text])):
         raise ValueError("Political and religious material is outside the editorial scope.")
     topic = {"id": f"spark-{request_id}", "title": title, "category": category, "format": "story",

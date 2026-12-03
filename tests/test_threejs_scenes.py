@@ -25,9 +25,9 @@ class ThreeJSScenesTests(unittest.TestCase):
         beats = validate_visual_beats([footage, model], ["Cassini filmed Jupiter. Follow the moon in its orbit."])
         self.assertEqual(beats[0], footage)
         self.assertEqual(beats[1]["threejs_spec"]["props"]["density"], 1)
-        with self.assertRaisesRegex(ValueError, "Inconsistent"):
-            validate_visual_beats([footage, dict(model, visual_mode="footage")],
-                                  ["Cassini filmed Jupiter. Follow the moon in its orbit."])
+        downgraded = validate_visual_beats([footage, dict(model, visual_mode="footage")],
+                                          ["Cassini filmed Jupiter. Follow the moon in its orbit."])
+        self.assertNotIn("threejs_spec", downgraded[1])
 
     def test_rejects_unknown_or_unbounded_scene_data(self):
         invalid = [

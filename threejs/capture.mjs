@@ -45,7 +45,8 @@ try {
     if (!job.chromiumFallback) throw error;
     browser = await chromium.launch({...options, executablePath: job.chromiumFallback});
   }
-  const page = await browser.newPage({viewport: {width, height}, deviceScaleFactor: 1});
+  const page = await browser.newPage({viewport: {width, height}, deviceScaleFactor: 1, serviceWorkers: 'block'});
+  await page.routeWebSocket('**/*', (socket) => socket.close());
   await page.route('**/*', (route) =>
     route.request().url().startsWith(url + '/') ? route.continue() : route.abort());
   let pageError;

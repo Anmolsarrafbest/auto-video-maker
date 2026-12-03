@@ -11,6 +11,7 @@ import wave
 from src.core.paths import CACHE_DIR
 
 MODEL_DIR = CACHE_DIR / "whisper-tiny"
+EN_MODEL_DIR = CACHE_DIR / "whisper-base.en"
 
 
 def topic_badge(topic):
@@ -24,13 +25,15 @@ def topic_badge(topic):
 
 
 def recognized_words(wav, language):
-    if not (MODEL_DIR / "model.bin").is_file():
+    lang = language.split("-")[0]
+    selected_dir = EN_MODEL_DIR if lang == "en" and (EN_MODEL_DIR / "model.bin").is_file() else MODEL_DIR
+    if not (selected_dir / "model.bin").is_file():
         return []
     try:
         from faster_whisper import WhisperModel
         import numpy as np
 
-        model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8",
+        model = WhisperModel(str(selected_dir), device="cpu", compute_type="int8",
                              cpu_threads=min(4, os.cpu_count() or 1), local_files_only=True)
         with wave.open(str(wav), "rb") as audio:
             rate = audio.getframerate()

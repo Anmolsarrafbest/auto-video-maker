@@ -27,6 +27,8 @@ CGI_FPS = 30
 ENCODE_PROFILE = "h264-high444-bt709-crf10-v2"
 REC709_TAGS = "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
 RENDER_TIMEOUT = 480
+CAPTURE_TIMEOUT = 900
+MAX_CAPTURE_FPS = 30
 QA_SPECS = {
     "space_flyby": {"title": "Crossing the boundary", "subject": "Procedural probe · plasma front",
                     "labels": ["High-gain antenna", "Plasma front"]},
@@ -146,9 +148,15 @@ def capture(job, distribution, scratch, stdout):
     command = [dependency("node"), str(THREEJS_DIR / "capture.mjs"), str(spec_path)]
     if job.get("probe"):
         command.append("--probe")
+    # Scene modules run in Chromium. Pass only browser and OS settings to the capture process.
+    browser_settings = {"PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "LOCALAPPDATA",
+                        "APPDATA", "LANG", "LC_ALL", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+                        "PLAYWRIGHT_BROWSERS_PATH", "TEMP", "TMP", "TMPDIR"}
+    environment = {key: value for key, value in capture_environment(scratch).items()
+                   if key.upper() in browser_settings}
     result = subprocess.run(command,
-                            cwd=THREEJS_DIR, env=capture_environment(scratch), stdout=stdout,
-                            stderr=subprocess.PIPE, timeout=RENDER_TIMEOUT)
+                            cwd=THREEJS_DIR, env=environment, stdout=stdout,
+                            stderr=subprocess.PIPE, timeout=CAPTURE_TIMEOUT)
     if result.returncode:
         raise ValueError("Playwright capture failed: " + process_error(result.stderr))
     return result.stdout

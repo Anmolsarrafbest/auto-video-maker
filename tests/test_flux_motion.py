@@ -47,8 +47,9 @@ class FluxMotionTests(unittest.TestCase):
         args, options = post.call_args
         self.assertEqual(args, ("POST", f"https://api.cloudflare.com/client/v4/accounts/{'a' * 32}/ai/run/{visuals.FLUX_MODEL}"))
         self.assertEqual(options["headers"], {"Authorization": "Bearer test-token"})
-        self.assertEqual(options["json"]["steps"], 4)
-        self.assertIn("Dark matte studio 3D macro render of Inside the coil", options["json"]["prompt"])
+        self.assertEqual(options["files"]["width"], (None, "1024"))
+        self.assertEqual(options["files"]["height"], (None, "1024"))
+        self.assertIn("Dark matte studio 3D macro render of Inside the coil", options["files"]["prompt"][1])
         self.assertEqual(options["max_retries"], 0)
         self.assertFalse(options["allow_redirects"])
         self.assertTrue(asset["synthetic"])
@@ -208,7 +209,7 @@ class FluxMotionTests(unittest.TestCase):
         meta = shorts.read_json(job / "metadata.json")
         self.assertTrue(meta["containsSyntheticMedia"])
         self.assertTrue(youtube.build_upload_body(meta, "private")["status"]["containsSyntheticMedia"])
-        self.assertIn("FLUX.1 Schnell", meta["description"])
+        self.assertIn("FLUX.2 klein 4B", meta["description"])
         video = job / "short.mp4"
         subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(video), "-f", "null", "-"],
                        capture_output=True, check=True)

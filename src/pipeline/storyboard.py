@@ -24,9 +24,9 @@ def threejs_name(value):
 
 
 def validate_threejs_spec(spec, *, require_effect=False):
-    if not isinstance(spec, dict) or spec.get("template") not in THREEJS_TEMPLATES:
-        raise ValueError("Unsupported Three.js template.")
-    template = spec["template"]
+    template = spec.get("template") if isinstance(spec, dict) else None
+    if template not in THREEJS_TEMPLATES:
+        raise ValueError(f"Unsupported Three.js template: {template!r}")
     props = spec.get("props")
     if not isinstance(props, dict) or props.keys() - {"title", "subject", "labels", "speed", "density", "values", "unit"}:
         raise ValueError("Invalid Three.js props.")
@@ -61,40 +61,63 @@ def validate_threejs_spec(spec, *, require_effect=False):
     clean["unit"] = label(props.get("unit", ""), 8, optional=True)
     result = {"template": template, "props": clean}
     if require_effect or any(key in spec for key in ("subject", "effect", "cue_word", "camera_punch")):
-        subject, effect = (threejs_name(spec.get(key)) for key in ("subject", "effect"))
-        cue_word = label(spec.get("cue_word"), 50)
+        for field, registry in (("subject", THREEJS_SUBJECTS), ("effect", THREEJS_EFFECTS)):
+            raw = spec.get(field)
+            try:
+                value = threejs_name(raw)
+            except ValueError:
+                value = None
+            if value not in registry:
+                raise ValueError(f"Unsupported Three.js {field}: {raw!r}")
+            result[field] = value
+        raw_cue = spec.get("cue_word")
+        if not isinstance(raw_cue, str) or not raw_cue.isprintable() or len(raw_cue.strip()) > 50 or not 1 <= len(anchor_tokens(raw_cue)) <= 4:
+            raise ValueError(f"Invalid Three.js cue_word: {raw_cue!r}")
+        cue_word = raw_cue.strip()
         punch = spec.get("camera_punch", False)
-        if subject not in THREEJS_SUBJECTS or effect not in THREEJS_EFFECTS:
-            raise ValueError("Three.js subject or effect is not in the registry.")
-        if not 1 <= len(anchor_tokens(cue_word)) <= 4 or not labels or type(punch) is not bool:
-            raise ValueError("Three.js requires a spoken cue phrase, scene labels and a boolean camera_punch.")
-        if effect == "counter_pop" and template != "telemetry_card":
+        if not labels or type(punch) is not bool:
+            raise ValueError("Three.js requires scene labels and a boolean camera_punch.")
+        if result["effect"] == "counter_pop" and template != "telemetry_card":
             raise ValueError("Three.js counter_pop requires sourced telemetry values.")
-        result.update(subject=subject, effect=effect, cue_word=cue_word, camera_punch=punch)
+        result.update(cue_word=cue_word, camera_punch=punch)
     return result
 
 
-def threejs_beat_fields(beat):
+def threejs_beat_fields(beat, spoken_words=None, *, on_downgrade=None):
     result = {}
     spec = beat.get("threejs_spec")
     mode = beat.get("visual_mode")
-    if "visual_mode" in beat or "threejs_spec" in beat:
-        if mode not in ("footage", "threejs") or (mode == "footage" and "threejs_spec" in beat):
+    if "visual_mode" in beat:
+        if mode not in ("footage", "threejs"):
             raise ValueError("Inconsistent Three.js beat fields.")
         result["visual_mode"] = mode
+    if mode != "threejs" and beat.get("threejs_downgraded") is True:
+        result["threejs_downgraded"] = True
     for key, registry in (("subject", THREEJS_SUBJECTS), ("effect", THREEJS_EFFECTS)):
-        name = beat.get("desired_threejs_" + key) or ""
-        if mode == "threejs" and isinstance(spec, dict) and spec.get(key):
-            requested = threejs_name(spec[key])
-            if requested not in registry:
-                name = requested
-        if name and (name := threejs_name(name)) not in registry:
+        explicit = beat.get("desired_threejs_" + key)
+        raw = explicit or (spec.get(key) if mode == "threejs" and isinstance(spec, dict) else None)
+        if not raw:
+            continue
+        try:
+            name = threejs_name(raw)
+        except ValueError:
+            continue
+        if name not in registry:
             result["desired_threejs_" + key] = name
     if mode == "threejs":
-        if any(key.startswith("desired_threejs_") for key in result):
-            result["visual_mode"] = "footage"
+        try:
+            verified = validate_threejs_spec(spec, require_effect=True)
+            cue = verified["cue_word"]
+            if spoken_words is not None and find_anchor(spoken_words, anchor_tokens(cue), 0) is None:
+                raise ValueError(f"Three.js needs a cue_word spoken inside that beat: {cue!r}")
+        except ValueError as error:
+            reason = f'Beat {beat.get("beat_id")} downgraded to footage. {error}'
+            print(reason, flush=True)
+            if on_downgrade is not None:
+                on_downgrade(reason)
+            result.update(visual_mode="footage", threejs_downgraded=True)
         else:
-            result["threejs_spec"] = validate_threejs_spec(spec, require_effect=True)
+            result["threejs_spec"] = verified
     return result
 
 
@@ -249,10 +272,11 @@ def validate_diagram(data):
     return {"template": template, "title": title.strip(), "unit": unit.strip(), "items": normalized}
 
 
-def validate_visual_beats(beats, narration, seconds=None):
+def validate_visual_beats(beats, narration, seconds=None, *, max_beats=12, archival_fallback=False,
+                          on_threejs_downgrade=None):
     minimum = 5 if (seconds is not None and seconds >= 30) else 2
-    if not isinstance(beats, list) or not minimum <= len(beats) <= 12:
-        raise ValueError(f"Supply {minimum} to 12 visual beats.")
+    if not isinstance(beats, list) or not minimum <= len(beats) <= max_beats:
+        raise ValueError(f"Supply {minimum} to {max_beats} visual beats.")
     words = anchor_tokens(" ".join(narration))
     cursor = 0
     positions = []
@@ -284,10 +308,6 @@ def validate_visual_beats(beats, narration, seconds=None):
             raise ValueError(f"Beat {beat_id} callout must fit on one short line.")
         record = {"beat_id": beat_id, "anchor_text": anchor.strip(), "visual_type": kind,
                   "search_query": query.strip(), **({"callout_stat": stat.strip()} if stat.strip() else {})}
-        record.update(threejs_beat_fields(beat))
-        requires_footage = record.get("desired_threejs_subject") or record.get("desired_threejs_effect")
-        if requires_footage and record["visual_type"] not in ("archival", "stock_video"):
-            record["visual_type"] = "stock_video"
         if "stat_callout" in beat:
             callout = beat["stat_callout"]
             if not isinstance(callout, dict) or any(
@@ -317,15 +337,16 @@ def validate_visual_beats(beats, narration, seconds=None):
                     or not re.fullmatch(r"[\w'-]+(?: [\w'-]+)?", fallback.strip())):
                 raise ValueError(f"Beat {beat_id} needs a 1–2 word fallback video query.")
             record["fallback_video_query"] = fallback.strip()
-        if "diagram" in beat and not requires_footage:
-            if kind != "diagram":
-                raise ValueError("Diagram data belongs on a diagram beat.")
-            record["diagram"] = validate_diagram(beat["diagram"])
         cleaned.append(record)
-    for beat, start, end in zip(cleaned, [0, *positions[1:]], [*positions[1:], len(words)]):
-        if spec := beat.get("threejs_spec"):
-            if find_anchor(words[start:end], anchor_tokens(spec["cue_word"]), 0) is None:
-                raise ValueError(f'Beat {beat["beat_id"]} needs a cue_word spoken inside that beat.')
+    for raw, beat, start, end in zip(beats, cleaned, [0, *positions[1:]], [*positions[1:], len(words)]):
+        beat.update(threejs_beat_fields(raw, words[start:end], on_downgrade=on_threejs_downgrade))
+        requires_footage = (beat.get("desired_threejs_subject") or beat.get("desired_threejs_effect")) and not beat.get("threejs_spec")
+        if beat.get("threejs_downgraded") or (requires_footage and beat["visual_type"] not in ("archival", "stock_video")):
+            beat["visual_type"] = "archival" if archival_fallback else "stock_video"
+        elif "diagram" in raw and not requires_footage:
+            if beat["visual_type"] != "diagram":
+                raise ValueError("Diagram data belongs on a diagram beat.")
+            beat["diagram"] = validate_diagram(raw["diagram"])
     return cleaned
 
 
@@ -408,7 +429,7 @@ def split_sparse_beats(beats, narration_lines, estimated_seconds, *, max_beat_se
     return result
 
 
-def resolve_visual_timeline(topic, word_lines, plan, timings, seconds):
+def resolve_visual_timeline(topic, word_lines, plan, timings, seconds, *, subdivide=True):
     """Map script anchors and legacy slots onto bounded visual segments."""
     discovery = topic.get("discovery", {})
     specs = discovery.get("beats")
@@ -446,7 +467,8 @@ def resolve_visual_timeline(topic, word_lines, plan, timings, seconds):
         end = entries[index + 1][0] if index + 1 < len(entries) else seconds
         if end <= start:
             continue
-        count = max(1, math.ceil((end - start) / MAX_VISUAL_SECONDS))
+        ceiling = discovery.get("max_beat_seconds", MAX_VISUAL_SECONDS)
+        count = max(1, math.ceil((end - start) / ceiling)) if subdivide else 1
         for part in range(count):
             timeline.append({**spec, "anchor_time": anchor_time, "part": part,
                              "start_time": start + (end - start) * part / count,

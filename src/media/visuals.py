@@ -27,12 +27,13 @@ from PIL import Image, ImageOps
 from filelock import FileLock, Timeout
 import requests
 
-from src.core import rate_limiter
+from src.core import gemini_models, rate_limiter
 from src.core.local_secrets import cloudflare_credentials, flag, secret
 
 CACHE = CACHE_DIR / "visuals"
 FLUX_CACHE = CACHE.parent / "cf_3d"
-FLUX_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+FLUX_MODEL = "@cf/black-forest-labs/flux-2-klein-4b"
+FLUX_FALLBACK_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 FLUX_PER_VIDEO = 4
 PIXABAY_CACHE = CACHE_DIR / "pixabay_search_cache"
 LIMIT = 40 * 1024 * 1024
@@ -80,31 +81,36 @@ EVIDENCE_HOSTS = {"www.nasa.gov", "science.nasa.gov", "www.usgs.gov", "ocean.si.
                   "www.britishmuseum.org", "www.metmuseum.org", "www.nhm.ac.uk"}
 
 
-def verify_claim_evidence(source, claim, excerpt):
-    """Verify a quoted claim against an approved primary source."""
-    if not (isinstance(claim, str) and isinstance(excerpt, str)
-            and 12 <= len(claim) <= 350 and 30 <= len(excerpt) <= 700):
-        return False
+def fetch_evidence_text(source):
+    """Read public text from an approved source without following redirects."""
     try:
         reference = validate_reference(source)
         if reference.hostname not in EVIDENCE_HOSTS or reference.netloc != reference.hostname:
-            return False
+            return ""
         with requests.get(source, headers=COMMONS_HEADERS, timeout=(4, 8), stream=True,
                           allow_redirects=False) as response:
             if response.status_code != 200 or not response.headers.get("Content-Type", "").startswith(
                     ("text/html", "text/plain")):
-                return False
+                return ""
             body = bytearray()
             for chunk in response.iter_content(32768):
                 body.extend(chunk)
                 if len(body) >= 1_500_000:
                     break
     except (TypeError, ValueError, requests.RequestException):
-        return False
+        return ""
     text = body.decode("utf-8", errors="replace")
-    text = re.sub(r"<(script|style|head)\b[^>]*>.*?</\1\s*>", " ", text, flags=re.I | re.S)
+    text = re.sub(r"<(script|style|head|nav|footer)\b[^>]*>.*?</\1\s*>", " ", text, flags=re.I | re.S)
+    return " ".join(unescape(re.sub(r"<[^>]*>", " ", text)).split())
+
+
+def verify_claim_evidence(source, claim, excerpt):
+    """Verify a quoted claim against an approved primary source."""
+    if not (isinstance(claim, str) and isinstance(excerpt, str)
+            and 12 <= len(claim) <= 350 and 30 <= len(excerpt) <= 700):
+        return False
     normalize = lambda value: " ".join(re.findall(r"[\w]+", value.casefold()))
-    page = normalize(unescape(re.sub(r"<[^>]*>", " ", text)))
+    page = normalize(fetch_evidence_text(source))
     passage = normalize(excerpt)
     normalized_claim = normalize(claim)
     # Direct quotation preserves word order, negation, and numerical qualifiers.
@@ -524,8 +530,8 @@ def cache_flux(topic, beat, *, allow_request=True):
     path = FLUX_CACHE / f"{key}.jpg"
     record = {
         "file": path.name, "kind": "image", "provider": "cloudflare_flux",
-        "source": "https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/",
-        "credit": "AI illustration generated with FLUX.1 Schnell via Cloudflare Workers AI.",
+        "source": "https://developers.cloudflare.com/workers-ai/models/flux-2-klein-4b/",
+        "credit": "AI illustration generated with FLUX.2 klein 4B via Cloudflare Workers AI.",
         "synthetic": True, "automatic": True, "context_label": "AI ILLUSTRATION",
         "match_text": beat["search_query"],
     }
@@ -543,14 +549,26 @@ def cache_flux(topic, beat, *, allow_request=True):
     with FileLock(path.with_suffix(".lock"), timeout=90):
         if path.is_file():
             return record
-        url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{FLUX_MODEL}"
-        response, _ = rate_limiter.request_with_backoff(
-            "POST", url, provider_id="cloudflare_flux", max_retries=0,
-            headers={"Authorization": f"Bearer {token}"}, json={"prompt": prompt, "steps": 4},
-            timeout=(8, 45), allow_redirects=False,
-        )
+        used_model = FLUX_MODEL
+        response = None
+        for candidate, req_kwargs in (
+            (FLUX_MODEL, {"files": {"prompt": (None, prompt), "width": (None, "1024"), "height": (None, "1024")}}),
+            (FLUX_FALLBACK_MODEL, {"json": {"prompt": prompt, "steps": 4}}),
+        ):
+            url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{candidate}"
+            response, _ = rate_limiter.request_with_backoff(
+                "POST", url, provider_id="cloudflare_flux", max_retries=0,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=(8, 45), allow_redirects=False, **req_kwargs,
+            )
+            used_model = candidate
+            if response.status_code == 200:
+                break
         if response.status_code != 200:
             raise ValueError(f"Cloudflare image generation returned HTTP {response.status_code}.")
+        if used_model == FLUX_FALLBACK_MODEL:
+            record["source"] = "https://developers.cloudflare.com/workers-ai/models/flux-1-schnell/"
+            record["credit"] = "AI illustration generated with FLUX.1 Schnell via Cloudflare Workers AI."
         result = response.json()
         payload = result.get("result") if isinstance(result, dict) else None
         encoded = payload.get("image") if isinstance(payload, dict) else None
@@ -835,7 +853,7 @@ def select_relevant_candidates(topic, beats_by_id, candidate_pools, *, requests_
     if requests_sent is not None:
         requests_sent.append(payload)
     try:
-        response, _ = rate_limiter.call_gemini(key, payload, model="gemini-3.1-flash-lite", timeout=35)
+        response, _ = rate_limiter.call_gemini(key, payload, fallback_model=gemini_models.FLASH_LITE_ALTERNATE, timeout=35)
         if not response.ok:
             print(f"Visual relevance gate unavailable (HTTP {response.status_code}); using top ranked matches.",
                   file=sys.stderr)
@@ -893,7 +911,44 @@ def load_broll_candidates(query="", subject_keywords=()):
     return [item for _, item in scored]
 
 
+def topic_visual_profile(topic):
+    discovery = topic.get("discovery", {})
+    category = topic.get("category", "").casefold()
+    if discovery.get("real_event") or "histor" in category:
+        return "history"
+    if re.search(r"\b(biolog\w*|zoolog\w*|ecolog\w*|botan\w*|animals?|wildlife|marine life|nature)\b", category):
+        return "living"
+    if re.search(r"\b(physics|astronom\w*|space|astrophysics|mechanics)\b", category):
+        return "space_physics"
+    profile = discovery.get("visual_profile")
+    return profile if profile in ("living", "history", "space_physics") else "general"
+
+
+def apply_visual_profile(topic):
+    discovery = topic.get("discovery")
+    if not discovery:
+        return topic
+    profile = topic_visual_profile(topic)
+    beats = []
+    remaining_3d = 1 if profile == "living" else 0
+    for original in discovery.get("beats", []):
+        beat = dict(original)
+        has_3d = beat.get("visual_mode") == "threejs" and bool(beat.get("threejs_spec"))
+        if profile in ("living", "history"):
+            if has_3d and remaining_3d:
+                remaining_3d -= 1
+            else:
+                beat["visual_mode"] = "footage"
+                for field in ("threejs_spec", "desired_threejs_subject", "desired_threejs_effect"):
+                    beat.pop(field, None)
+            beat["visual_type"] = "archival" if profile == "history" else "stock_video"
+        beats.append(beat)
+    return {**topic, "discovery": {**discovery, "visual_profile": profile,
+                                   **({"beats": beats} if beats else {})}}
+
+
 def cache_storyboard(topic, *, requests_sent=None, director_key=None):
+    topic = apply_visual_profile(topic)
     """Reserve a relevant mix across the Short, then fill the remaining beats."""
     topic_id = topic["id"]
     discovery = topic["discovery"]
@@ -912,7 +967,8 @@ def cache_storyboard(topic, *, requests_sent=None, director_key=None):
     supplied = discovery.get("media")
     mix_media = len(requests_by_beat) >= 3
     event_year = discovery.get("event_year", "")
-    event = bool(discovery.get("real_event") or supplied or "histor" in topic["category"].casefold())
+    profile = topic_visual_profile(topic)
+    event = bool(discovery.get("real_event") or supplied or profile == "history")
     old = read_manifest(topic_id)
     if event and (old.get("event_year") != event_year or not old.get("real_event")):
         old = {}
@@ -921,6 +977,8 @@ def cache_storyboard(topic, *, requests_sent=None, director_key=None):
                     if beat.get("desired_threejs_subject") or beat.get("desired_threejs_effect")}
     shots = {key: record for key, record in shots.items()
              if key not in threejs_gaps or not record.get("synthetic")}
+    if profile in ("living", "history"):
+        shots = {key: record for key, record in shots.items() if not record.get("synthetic")}
     if mix_media and not old.get("mixed_media"):
         shots = {key: record for key, record in shots.items() if record.get("supplied")}
     opening_id = next((beat["beat_id"] for beat in requests_by_beat
@@ -961,6 +1019,9 @@ def cache_storyboard(topic, *, requests_sent=None, director_key=None):
                 illustrative = lookup(query, stock, "", media_type) if media_type == "video" else []
                 return actual + [dict(match, illustrative=True) for match in illustrative]
         providers = [*archives, *stock]
+        if profile == "history" and not event_year:
+            archival = lookup(query, archives, "", media_type)
+            return archival + [dict(match, illustrative=True) for match in lookup(query, stock, "", media_type)]
         matches = lookup(query, providers, "", media_type)
         return [dict(match, illustrative=True) for match in matches] if event else matches
 
@@ -1082,18 +1143,18 @@ def cache_storyboard(topic, *, requests_sent=None, director_key=None):
         return True
 
     # Protect actual event material when the mix also contains illustrative media.
-    if event_year:
+    if event_year or profile == "history":
         for pos, beat in free_slots(("archival",)):
             index, query = beat["beat_id"], beat["search_query"]
             if beat["visual_type"] != "archival":
                 continue
             actual = [match for match in selected_videos(index) if not match.get("illustrative")]
             if not store_match(index, actual, pos):
-                archive_query = query if event_year in keywords(query) else f"{query} {event_year}"
+                archive_query = f"{query} {event_year}" if event_year and event_year not in keywords(query) else query
                 store_match(index, lookup(archive_query, archives, event_year, "image"), pos)
 
     # Reserve space for a mix even when every beat has a usable stock clip.
-    if mix_media:
+    if mix_media and profile not in ("living", "history"):
         if not any(asset["kind"] == "video" and asset.get("provider") != "broll" for asset in shots.values()):
             for pos, beat in free_slots(("archival", "stock_video")):
                 if store_match(beat["beat_id"], selected_videos(beat["beat_id"]), pos):
@@ -1136,7 +1197,8 @@ def cache_storyboard(topic, *, requests_sent=None, director_key=None):
                 or not mix_media and (visual_type == "callout_card"
                                       or visual_type == "diagram" and beat.get("diagram") and has_manim)):
             continue
-        store_flux(beat)
+        if profile not in ("living", "history"):
+            store_flux(beat)
 
     # Fill remaining beats with distinct subject-relevant photos (max 1 use per image).
     extra_topic_photos = None
@@ -1170,7 +1232,7 @@ def cache_storyboard(topic, *, requests_sent=None, director_key=None):
         store_broll(beat_pos, beat)
         if index not in shots and index in candidate_pools and selections.get(index, -1) >= 0:
             store_match(index, candidate_pools[index], beat_pos, allow_second_video=True)
-        if index not in shots and index not in threejs_gaps and secret("POLLINATIONS_ZERO_COST_MODEL").strip():
+        if profile not in ("living", "history") and index not in shots and index not in threejs_gaps and secret("POLLINATIONS_ZERO_COST_MODEL").strip():
             try:
                 asset = cache(topic_id, dict(illustration_request(query), automatic=True))
                 if asset["file"] not in used_files:

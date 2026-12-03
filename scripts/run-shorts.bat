@@ -70,11 +70,6 @@ set /p "USE_LOOP=Seamless loop without outro card? [y/N]: "
 if defined USE_LOOP set "USE_LOOP=!USE_LOOP: =!"
 if /i "%USE_LOOP%"=="y" set "EXTRA_ARGS=!EXTRA_ARGS! --loop"
 
-set "USE_HQ="
-set /p "USE_HQ=Use Gemini 4 Hydrogen for script? [y/N]: "
-if defined USE_HQ set "USE_HQ=!USE_HQ: =!"
-if /i "%USE_HQ%"=="y" set "EXTRA_ARGS=!EXTRA_ARGS! --hq-script"
-
 echo.
 echo Running: %PY% -m src.pipeline.shorts discover-batch --count %COUNT% --platform %PLATFORM% --delay-seconds %DELAY_SECONDS% --qa-gate!EXTRA_ARGS!
 echo.

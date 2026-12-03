@@ -88,7 +88,8 @@ def publish(session, config, job, record, day, *, write_history=True):
         raise ValueError("An earlier Instagram publish may have succeeded. Check the profile before retrying.")
     if not record.get("container"):
         result = request(session, "POST", f"{GRAPH}/{config['account_id']}/media",
-                         data={"media_type": "REELS", "upload_type": "resumable", "caption": caption(job)})
+                         data={"media_type": "REELS", "upload_type": "resumable",
+                               "caption": caption(job), "thumb_offset": "1000"})
         if not re.fullmatch(r"\d+", result["id"]):
             raise ValueError("Meta returned an invalid container ID.")
         record["container"] = result["id"]

@@ -1,5 +1,6 @@
 """Draw original science illustrations and encode narrated portrait video."""
 
+import base64
 import io
 import math
 from bisect import bisect_right
@@ -16,6 +17,7 @@ import wave
 
 from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+from src.core import rate_limiter
 from src.core.local_secrets import secret
 from src.core.paths import ASSETS_DIR
 from src.media import footage, remotion_overlays, threejs_scenes
@@ -615,7 +617,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
                 segment["visual_provider"] = record.get("provider", "video")
                 segment["full_bleed"] = True
                 if record.get("threejs_template"):
-                    segment["source_fps"] = fps
+                    segment["source_fps"] = record.get("capture_fps", fps)
                     return source, None
                 return place_visual(source, (0, 0), time, portrait=True, full_bleed=True), record.get("context_label")
             record, classification = None, ""
@@ -850,6 +852,26 @@ def narration_speed():
     return speed
 
 
+def _gemini_tts_pcm(line, voice_name="Puck"):
+    key = secret("GEMINI_FREE_API_KEY").strip()
+    if not key:
+        raise ValueError("GEMINI_FREE_API_KEY is empty.")
+    response, _ = rate_limiter.call_model("tts", key, {
+        "contents": [{"parts": [{"text": line}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice_name}}},
+        },
+    }, timeout=30)
+    if not response.ok:
+        raise ValueError(f"Gemini TTS returned HTTP {response.status_code}.")
+    parts = response.json()["candidates"][0]["content"]["parts"]
+    encoded = next((part["inlineData"]["data"] for part in parts if isinstance(part, dict) and "inlineData" in part), "")
+    if not encoded:
+        raise ValueError("Gemini TTS returned no inline audio.")
+    return 24000, base64.b64decode(encoded)
+
+
 def narration(beats, seconds, voice_path, destination, *, topic=None):
     topic = topic or {}
     plan = spoken_plan(topic, beats)
@@ -859,7 +881,16 @@ def narration(beats, seconds, voice_path, destination, *, topic=None):
     speed = narration_speed()
     kokoro_voice = direction.get("kokoro_voice")
 
-    def synthesize_plan():
+    def synthesize_plan(use_gemini_tts=False):
+        if use_gemini_tts:
+            print("Preparing narration with gemini-3.8-flash-tts.", flush=True)
+            clips = []
+            for index, (_, line, _) in enumerate(plan, 1):
+                print(f"Synthesizing Gemini TTS {index}/{len(plan)}.", flush=True)
+                rate, pcm = _gemini_tts_pcm(line)
+                pad_ms = 15 if (topic.get("loop") and index == len(plan)) else 45
+                clips.append(_trim_pcm_silence(pcm, rate, pad_ms=pad_ms))
+            return 24000, tuple(clips)
         print(f'Preparing narration with {"Kokoro" if kokoro_voice else direction["voice"]}.', flush=True)
         if kokoro_voice:
             from src.media.local_voices import kokoro_pcm, load_kokoro
@@ -901,7 +932,14 @@ def narration(beats, seconds, voice_path, destination, *, topic=None):
             raise ValueError("Narration has empty chunks or inconsistent sample rates.")
         return rates[0], clips
 
-    rate, clips = synthesize_plan()
+    if topic.get("voice_backend") == "gemini" and secret("GEMINI_FREE_API_KEY").strip():
+        try:
+            rate, clips = synthesize_plan(use_gemini_tts=True)
+        except Exception as error:
+            print(f"Gemini TTS unavailable ({type(error).__name__}); falling back to local voice.", file=sys.stderr)
+            rate, clips = synthesize_plan()
+    else:
+        rate, clips = synthesize_plan()
     audio = bytearray()
     timings = []
     end = 0
@@ -963,6 +1001,10 @@ def plan_video_windows(storyboard, timeline, duration_for):
             continue
         start = used_until.get(path, 0)
         first, last = spans.get(key, (0, 4))
+        position = {"early": .10, "middle": .50, "late": .85}.get(asset.get("source_position"))
+        if position is not None and duration:
+            proposed = min(max(0, duration - (last - first)), duration * position)
+            start = max(start, proposed)
         end = min(start + last - first, duration) if duration else start + last - first
         if end <= start:
             planned.pop(key, None)
@@ -1227,7 +1269,7 @@ def _fallback_threejs_spec(segment, word_lines, start, end):
 
 def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *,
            archive_path=None, use_clip=False, visual=None, storyboard=None, icon=None,
-           source_visuals=None, scene_directory=None, director_key=None):
+           source_visuals=None, scene_directory=None, director_key=None, caption_timeline=None):
     import imageio_ffmpeg
 
     ffmpeg = os.getenv("SHORTS_FFMPEG") or imageio_ffmpeg.get_ffmpeg_exe()
@@ -1241,8 +1283,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     director = scene_directory is not None
     audit = []
     plan = spoken_plan(topic, beats)
-    print("Aligning captions to narration.", flush=True)
-    word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
+    if caption_timeline is None:
+        print("Aligning captions to narration.", flush=True)
+        caption_timeline = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
+    word_lines, caption_timing = caption_timeline
     visual_timeline = resolve_visual_timeline(topic, word_lines, plan, timings, seconds)
     if source_visuals:
         sourced, sourced_icon = source_visuals(topic)
@@ -1340,6 +1384,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 segment["anchor_text"],
             )
     cgi_layers = []
+    capture_fps = min(fps, threejs_scenes.MAX_CAPTURE_FPS)
     if has_cgi or director:
         spans = {}
         for segment in visual_timeline:
@@ -1348,6 +1393,15 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             key = segment["beat_id"]
             spans.setdefault(key, [segment, segment["end_time"]])[1] = segment["end_time"]
         ephemeral = director and topic.get("threejs_mode") == "ephemeral"
+        profile = topic.get("discovery", {}).get("visual_profile")
+        edit_routes = {}
+        if director and director_key:
+            narration = [{"text": text, "start": round(start, 2), "end": round(end, 2)}
+                         for (_, text, _), (start, end) in zip(plan, timings)]
+            edit_routes = visual_director.plan_edit(
+                ffmpeg, director_key, topic, narration, spans, storyboard, audit,
+                outro=outro, can_render_3d=has_cgi and ephemeral,
+            )
         routes = {}
         specs = {}
         cues = {}
@@ -1358,11 +1412,20 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             duration = clipped_end - start
             asset = storyboard.get(key)
             spec = segment.get("threejs_spec") if has_cgi else None
-            route = visual_director.decision(ffmpeg, director_key, segment, asset, audit) if director else "pure_3d_scene"
+            edit = edit_routes.get(key, {})
+            route = edit.get("route")
+            if asset and "source_position" in edit:
+                storyboard[key] = asset = {**asset, "source_position": edit["source_position"]}
+            if route is None:
+                route = (visual_director.decision(ffmpeg, director_key, segment, asset, audit)
+                         if director else "pure_3d_scene")
+                if route != "reject" and asset and profile in ("living", "history"):
+                    route = "original_clean"
             if route == "reject":
                 storyboard.pop(key, None)
                 asset = None
-                if ephemeral and not spec and duration > 0:
+                if (not edit and ephemeral and profile not in ("living", "history") and not spec and duration > 0
+                        and not segment.get("threejs_downgraded")):
                     spec = _fallback_threejs_spec(segment, word_lines, start, clipped_end)
                 route = "pure_3d_scene" if spec else "original_clean"
                 segment["visual_director_rejected_asset"] = True
@@ -1418,7 +1481,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 if code is not None:
                     try:
                         path = threejs_scenes.render_ephemeral(
-                            spec, duration, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                            spec, duration, directory=scene_directory, beat_id=key, route=route, fps=capture_fps,
                             cue_time=cue_offset, photo=photo,
                             review=lambda sheet, beat_id=key: contact_sheets.update({beat_id: sheet}),
                             module_code=code)
@@ -1429,7 +1492,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                         if repaired:
                             try:
                                 path = threejs_scenes.render_ephemeral(
-                                    spec, duration, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                                    spec, duration, directory=scene_directory, beat_id=key, route=route, fps=capture_fps,
                                     cue_time=cue_offset, photo=photo,
                                     review=lambda sheet, beat_id=key: contact_sheets.update({beat_id: sheet}),
                                     module_code=repaired)
@@ -1441,7 +1504,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 if not path:
                     try:
                         path = threejs_scenes.render_ephemeral(
-                            spec, duration, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                            spec, duration, directory=scene_directory, beat_id=key, route=route, fps=capture_fps,
                             cue_time=cue_offset, photo=photo,
                             review=lambda sheet, beat_id=key: contact_sheets.update({beat_id: sheet}))
                     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -1449,12 +1512,12 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             else:
                 try:
                     path = threejs_scenes.render_threejs_beat(spec, duration, width=OUTPUT_SIZE[0],
-                                                              height=OUTPUT_SIZE[1], fps=fps, cue_time=cue_offset)
+                                                              height=OUTPUT_SIZE[1], fps=capture_fps, cue_time=cue_offset)
                 except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                     print(f"Scene {key} fell back to original media: {error}", flush=True)
             if not path and ephemeral and not asset:
                 path = threejs_scenes.render_threejs_beat(spec, duration, width=OUTPUT_SIZE[0],
-                                                          height=OUTPUT_SIZE[1], fps=fps, cue_time=cue_offset)
+                                                          height=OUTPUT_SIZE[1], fps=capture_fps, cue_time=cue_offset)
             if path:
                 pending[key] = (path, segment, route, spec, asset, cue, start, min(end, outro))
             else:
@@ -1465,7 +1528,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             photo = asset["path"] if asset and route == "original_in_3d_stage" else None
             try:
                 fallback_path = threejs_scenes.render_ephemeral(
-                    spec, clipped_end - start, directory=scene_directory, beat_id=key, route=route, fps=fps,
+                    spec, clipped_end - start, directory=scene_directory, beat_id=key, route=route, fps=capture_fps,
                     cue_time=max(0, cue - start), photo=photo)
                 pending[key] = (fallback_path, segment, route, spec, asset, cue, start, clipped_end)
                 rejected.discard(key)
@@ -1479,6 +1542,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             segment["threejs_cue_time_seconds"] = cue
             cgi = {
                     "kind": "video", "path": path, "provider": "threejs", "threejs_template": spec["template"],
+                    "capture_fps": capture_fps,
                     "credit": f'Auto Video Maker · procedural {spec["template"].replace("_", " ")}',
                     "source": topic["source"], "synthetic": True, "automatic": True, "hold_last": True,
                     **({"fallback_asset": asset} if asset else {}),
