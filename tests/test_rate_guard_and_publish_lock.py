@@ -121,7 +121,6 @@ class GuardAndPublishTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in reserve.call_args_list], [
             "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         ])
-
     def test_code_3d_external_backup_triggers_when_gemini_pool_exhausted(self):
         self.assertIn("gemini-3.5-flash-lite", rate_limiter.MODEL_POOLS["workhorse"])
         self.assertIn("gemini-3.8-flash", rate_limiter.MODEL_POOLS["code_3d"])
