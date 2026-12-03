@@ -53,6 +53,11 @@ def load_summary(path):
     return data if isinstance(data, dict) else {}
 
 
+def redact_traceback(text):
+    text = re.sub(r"(?i)([?&](?:key|api_key|access_token|token)=)[^&\s'\"]+", r"\1[redacted]", text)
+    return re.sub(r"(?i)\b(Bearer|OAuth) [A-Za-z0-9_.-]+", r"\1 [redacted]", text)
+
+
 def _resolve_summary_input(raw_summary):
     if raw_summary is None:
         return load_summary(DEFAULT_SUMMARY), ""
@@ -96,6 +101,10 @@ def format_summary(summary, *, status="unknown", token_warnings=(), run_url="", 
             details.append(f"QA skipped: {item.get('error', 'failed QA gate')}")
         elif item.get("error"):
             details.append(f"Error: {item['error']}")
+        if item.get("review_state") == "pending_approval":
+            details.append(f"Pending approval: {item.get('job', label)}")
+        if item.get("traceback_snippet"):
+            details.append(item["traceback_snippet"])
         warnings = item.get("qa_warnings") or []
         if warnings:
             details.append(f"QA warnings: {'; '.join(warnings)}")
@@ -122,7 +131,9 @@ def build_ntfy_payload(summary, *, status="unknown", token_warnings=(), run_url=
         *(summary.get("token_warnings") or ()),
         *(w for w in token_warnings if w),
     ]))
-    has_errors = any(item.get("error") or item.get("qa_skipped") for item in items)
+    has_errors = any((item.get("error") or item.get("qa_skipped"))
+                     and item.get("review_state") != "pending_approval" for item in items)
+    pending = any(item.get("review_state") == "pending_approval" for item in items)
     is_failure = status.strip().lower() != "success" or has_errors
     urgent = is_failure or bool(combined_warnings)
 
@@ -136,7 +147,12 @@ def build_ntfy_payload(summary, *, status="unknown", token_warnings=(), run_url=
         "",
     )
 
-    if urgent:
+    if pending and not has_errors:
+        priority = "3"
+        tags = "eyes"
+        title = "Auto Video Maker: Draft needs approval"
+        action_url, action_label = resolved_run_url, "Open Run Logs"
+    elif urgent:
         priority = "5"
         tags = "rotating_light,warning"
         title = "Auto Video Maker: Run Failed" if is_failure else "Action Needed: Token Expiring"
@@ -241,7 +257,16 @@ def send_notifications(message, *, discord_url=None, telegram_token=None, telegr
     return sent
 
 
-def notify_run(*, status="unknown", summary=None, token_warnings=(), run_url="", summary_text=""):
+def notify_discovery_slot(item):
+    """Send a local slot alert via ntfy; CI sends the complete run separately."""
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        return
+    payload = build_ntfy_payload({"items": [item]}, status="failure" if item.get("error") else "success")
+    return send_notifications(payload["body"], ntfy_payload=payload, discord_url="",
+                              telegram_token="", telegram_chat_id="")
+
+
+def notify_run(*, status="unknown", summary=None, token_warnings=(), run_url="", summary_text="", ntfy_only=False):
     """Collect token warnings, format run summary, and dispatch configured notifications."""
     collected_warnings = list(token_warnings)
     if not collected_warnings:
@@ -261,7 +286,8 @@ def notify_run(*, status="unknown", summary=None, token_warnings=(), run_url="",
         run_url=run_url,
         summary_text=summary_text,
     )
-    return send_notifications(ntfy_payload["body"], ntfy_payload=ntfy_payload)
+    targets = {"discord_url": "", "telegram_token": "", "telegram_chat_id": ""} if ntfy_only else {}
+    return send_notifications(ntfy_payload["body"], ntfy_payload=ntfy_payload, **targets)
 
 
 def main():
@@ -269,6 +295,7 @@ def main():
     parser.add_argument("--status", default="unknown")
     parser.add_argument("--summary", default=None, help="Path to summary JSON or literal summary text")
     parser.add_argument("--url", "--run-url", dest="run_url", default="", help="Video or GitHub Actions run URL")
+    parser.add_argument("--ntfy-only", action="store_true", help="Send the run summary through ntfy only")
     args = parser.parse_args()
 
     summary, summary_text = _resolve_summary_input(args.summary)
@@ -277,6 +304,7 @@ def main():
         summary=summary,
         run_url=args.run_url,
         summary_text=summary_text,
+        ntfy_only=args.ntfy_only,
     )
     if sent:
         print(f"Sent run summary via {', '.join(sent)}.")

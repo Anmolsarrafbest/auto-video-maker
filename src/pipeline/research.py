@@ -17,20 +17,98 @@ ensure_repo_paths()
 
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
+import requests
 
 from src.media.render import spoken_plan
-from src.pipeline import shorts
+from src.media import visuals
+from src.pipeline.discovery_numbers import article_numbers, key_numbers
 from src.pipeline.storyboard import CLIPS, episode
 from src.publishing import youtube
 
+WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
+MIN_SOURCE_WORDS = 120
+MAX_SOURCE_CHARS = 7000
+
+
+def _wiki_query(**params):
+    response = requests.get(WIKIPEDIA_API,
+                            params={"action": "query", "format": "json", "formatversion": 2, **params},
+                            headers=visuals.COMMONS_HEADERS, timeout=(4, 8), allow_redirects=False)
+    if response.status_code != 200:
+        return []
+    return response.json().get("query", {}).get("pages", [])
+
+
+def _verified_wiki_page(url):
+    try:
+        reference = visuals.validate_reference(url)
+        if reference.netloc != "en.wikipedia.org" or not reference.path.startswith("/wiki/"):
+            return False
+        with requests.get(url, headers=visuals.COMMONS_HEADERS, timeout=(4, 8), stream=True,
+                          allow_redirects=False) as response:
+            return response.status_code == 200
+    except (requests.RequestException, TypeError, ValueError):
+        return False
+
+
+def find_source(query, *, accept_title, subject="", angle=""):
+    """Return usable plain text and a checked URL from Wikipedia or a cited primary source."""
+    terms = {term for term in visuals.keywords(query) if not term.isdecimal()}
+    entities = set(visuals.keywords(subject))
+    figures = key_numbers(f"{query} {angle}")
+
+    def usable(text, title=""):
+        terms_on_page = set(visuals.keywords(f"{title} {text}"))
+        return (len(text.split()) >= MIN_SOURCE_WORDS
+                and len(terms & terms_on_page) >= min(2, len(terms))
+                and (not entities or bool(entities & terms_on_page)) and figures <= article_numbers(text))
+
+    try:
+        candidates = _wiki_query(generator="search", gsrsearch=query, gsrnamespace=0, gsrlimit=5,
+                                 prop="info|pageprops", inprop="url", ppprop="disambiguation")
+    except (requests.RequestException, ValueError):
+        candidates = []
+    for page in sorted(candidates, key=lambda result: result.get("index", 0))[:3]:
+        title, url = page.get("title", ""), page.get("fullurl", "")
+        if ("disambiguation" in page.get("pageprops", {}) or not accept_title(title)
+                or not _verified_wiki_page(url) or not page.get("pageid")):
+            continue
+        try:
+            details = _wiki_query(pageids=page["pageid"], prop="extlinks|extracts", explaintext=1, ellimit=50)
+        except (requests.RequestException, ValueError):
+            continue
+        if not details:
+            continue
+        detail = details[0]
+        links = (item.get("url") for item in detail.get("extlinks", []))
+        primary = []
+        for link in dict.fromkeys(links):
+            try:
+                if link and visuals.validate_reference(link).netloc in visuals.EVIDENCE_HOSTS:
+                    primary.append(link)
+            except ValueError:
+                continue
+        for link in primary[:3]:
+            text = " ".join(visuals.fetch_evidence_text(link).split())[:MAX_SOURCE_CHARS]
+            if usable(text):
+                return {"title": title, "url": link, "text": text, "kind": "primary"}
+        text = " ".join(detail.get("extract", "").split())[:MAX_SOURCE_CHARS]
+        if usable(text, title):
+            return {"title": title, "url": url, "text": text, "kind": "encyclopedia"}
+    raise ValueError("No reachable source contained at least 120 usable words and the key details.")
+
 
 def matches_nearby(text, words):
+    from src.pipeline import shorts
+
     tokens = shorts.cleaned(text).split()
     window = len(words) + 3
     return any(words <= set(tokens[start:start + window]) for start in range(len(tokens)))
 
 
 def nasa(query, limit):
+    from src.pipeline import shorts
+
     words = set(shorts.cleaned(query).split())
     if not words:
         raise ValueError("Enter a NASA topic to search for.")
@@ -59,6 +137,8 @@ def nasa(query, limit):
 
 
 def open_youtube():
+    from src.pipeline import shorts
+
     key = os.getenv("YOUTUBE_API_KEY")
     if key:
         session = shorts.requests.Session()
@@ -116,6 +196,8 @@ def brief(topic, wpm):
 
 
 def main():
+    from src.pipeline import shorts
+
     shorts.configure_console()
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)

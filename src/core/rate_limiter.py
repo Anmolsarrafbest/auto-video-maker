@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 from filelock import FileLock
 import requests
 
+from src.core.gemini_models import (FLASH_36, FLASH_38, FLASH_LITE, FLASH_LITE_ALTERNATE, HYDROGEN,
+                                    MODEL_BLACKLIST, MODEL_BUDGETS, MODEL_POOLS)
 from src.core.local_secrets import secret
 from src.core.paths import STATE_DIR as _DEFAULT_STATE_DIR
 
@@ -20,11 +22,11 @@ QUOTA_FILE = STATE_DIR / "quota_usage.json"
 QUOTA_LOCK = STATE_DIR / "quota_usage.lock"
 
 PROVIDER_LIMITS = {
-    "gemini-3.1-flash-lite": {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
-    "gemini-3.5-flash-lite": {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
-    "gemini-4-hydrogen": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
-    "gemini-3.8-flash": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
-    "gemini-3.6-flash": {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    FLASH_LITE: {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
+    FLASH_LITE_ALTERNATE: {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
+    HYDROGEN: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    FLASH_38: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
+    FLASH_36: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
     "pixabay": {"min_interval": 0.7, "daily_cap": None, "warn_at": None},
     "coverr": {"min_interval": 0.5, "daily_cap": None, "warn_at": None, "hourly_cap": 50},
     "cloudflare_flux": {"min_interval": 0.5, "daily_cap": 24, "warn_at": None},
@@ -36,33 +38,6 @@ PROVIDER_LIMITS = {
     "youtube_comments": {"min_interval": .35, "daily_cap": 30, "warn_at": 24},
     "instagram_comments": {"min_interval": .5, "daily_cap": 30, "warn_at": 24},
 }
-
-# Project ceilings, not a statement of the quotas assigned to Google accounts.
-MODEL_POOLS = {
-    "embed": ("gemini-embedding-2", "gemini-embedding-001"),
-    "decide": ("gemini-decision-1",),
-    "workhorse": ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite"),
-    "code_3d": ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview", "gemini-2.5-flash"),
-    "patch_small": ("gemma-4-31b-it", "gemma-4-26b-a4b-it"),
-    "music": ("lyria-realtime-exp",),
-}
-MODEL_BUDGETS = {
-    "gemini-embedding-2": (100, 30000, 1000, .6), "gemini-embedding-001": (100, 30000, 1000, .6),
-    "gemini-decision-1": (200, 50000, 10000, .3),
-    "gemini-3.1-flash-lite": (15, 250000, 500, 4.5), "gemini-3.5-flash-lite": (15, 250000, 500, 4.5),
-    "gemini-2.5-flash-lite": (10, 250000, 20, 7),
-    "gemini-4-hydrogen": (5, 250000, 20, 14), "gemini-3.8-flash": (5, 250000, 20, 14),
-    "gemini-3.6-flash": (5, 250000, 20, 14), "gemini-3-flash-preview": (5, 250000, 20, 14),
-    "gemini-2.5-flash": (5, 250000, 20, 14),
-    "gemma-4-31b-it": (30, 16000, 14400, 2.5), "gemma-4-26b-a4b-it": (30, 16000, 14400, 2.5),
-    "lyria-realtime-exp": (15, 16000, 1500, 4.5),
-}
-MODEL_BLACKLIST = frozenset({
-    "genie-4", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-omni-1.2-flash",
-    "gemini-nano-banana-2.1", "nano-banana-2", "gemini-3.1-pro", "gemini-2.5-pro", "gemini-2.5-pro-tts",
-    "gemini-2-flash", "gemini-2-flash-lite", "deep-research-pro-preview", "lyria-3-clip", "computer-use-preview",
-})
-
 
 def check_model(model):
     if model and model.casefold().removeprefix("models/") in MODEL_BLACKLIST:
@@ -164,8 +139,6 @@ def call_model(role, api_key, payload, *, model=None, timeout=40):
         raise ValueError("Patch prompts must be under 3,500 estimated tokens.")
     base = "https://generativelanguage.googleapis.com/v1beta"
     for candidate in (model,) if model else pool:
-        if not reserve_model(candidate, estimated):
-            continue
         data = dict(payload)
         if role == "decide":
             data["model"] = candidate
@@ -179,13 +152,43 @@ def call_model(role, api_key, payload, *, model=None, timeout=40):
                 url = f"{base}/models/{candidate}:embedContent"
         else:
             url = gemini_endpoint(candidate)
-        try:
-            response = requests.post(url, headers={"x-goog-api-key": api_key}, json=data, timeout=timeout)
-        except (requests.Timeout, requests.ConnectionError):
-            continue
-        last = response, candidate
-        if response.status_code not in (403, 404, 429, 500, 502, 503, 504):
-            return last
+        retry_delays = ()
+        if role in ("script_default", "script_narration"):
+            retry_delays = (30, 60, 120, 180)
+        elif role in ("script", "code_3d") and candidate == HYDROGEN:
+            retry_delays = (30, 45, 60, 90)
+        max_attempts = len(retry_delays) + 1
+        for attempt in range(max_attempts):
+            if not reserve_model(candidate, estimated):
+                break
+            retry_after = ""
+            try:
+                response = requests.post(url, headers={"x-goog-api-key": api_key}, json=data, timeout=timeout)
+            except (requests.Timeout, requests.ConnectionError) as error:
+                reason = type(error).__name__
+                status = None
+            else:
+                status = response.status_code
+                last = response, candidate
+                if status not in (403, 404, 429, 500, 502, 503, 504):
+                    return last
+                reason = f"HTTP {status}"
+                if attempt + 1 < max_attempts:
+                    retry_after = response.headers.get("Retry-After", "")
+            if role in ("script", "script_default", "script_narration"):
+                print(f"Script model {candidate} failed ({reason}).", flush=True)
+            if attempt + 1 == max_attempts or status in (403, 404):
+                break
+            delay = max(60 if status == 429 else 0, retry_delays[attempt])
+            try:
+                delay = max(delay, float(retry_after))
+            except (TypeError, ValueError):
+                pass
+            if delay > (300 if role in ("script_default", "script_narration") else 120):
+                print(f"{candidate} requested a {delay:g}s cooldown beyond this retry window.", flush=True)
+                break
+            print(f"{candidate}: waiting {delay:g}s before attempt {attempt + 2}/{max_attempts}.", flush=True)
+            time.sleep(delay)
     if role == "code_3d" and not model:
         if backup := _openai_compat_fallback(payload, timeout):
             return backup
@@ -309,7 +312,7 @@ def reserve_slot(provider_id, *, fallback_provider=None):
 
 def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fallback_url=None,
                          fallback_timeout=None, max_retries=3, **kwargs):
-    """Send an HTTP request under rate-limit spacing with exponential backoff and fallback on 429/503/timeouts."""
+    """Space HTTP requests and switch models on unavailable endpoints, overload or timeouts."""
     active = reserve_slot(provider_id, fallback_provider=fallback_provider)
     target_url = fallback_url if (active != provider_id and fallback_url) else url
     sender = {"GET": requests.get, "POST": requests.post}.get(method.upper())
@@ -341,9 +344,11 @@ def request_with_backoff(method, url, *, provider_id, fallback_provider=None, fa
             if active != provider_id and fallback_url:
                 target_url = fallback_url
             continue
-        if response.status_code not in (429, 503) or attempt == max_retries:
+        can_fallback = fallback_provider and active != fallback_provider and fallback_url
+        if (attempt == max_retries or response.status_code not in (404, 429, 503)
+                or (response.status_code == 404 and not can_fallback)):
             return response, active
-        if fallback_provider and active != fallback_provider and fallback_url:
+        if can_fallback:
             print(f"{active} returned HTTP {response.status_code}; switching to {fallback_provider}.",
                   file=sys.stderr, flush=True)
             active = reserve_slot(fallback_provider)
@@ -373,7 +378,7 @@ def gemini_endpoint(model):
     return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
-def call_gemini(api_key, payload, *, model="gemini-3.1-flash-lite", fallback_model=None, timeout=40):
+def call_gemini(api_key, payload, *, model=FLASH_LITE, fallback_model=None, timeout=40):
     """Send one rate-limited Gemini generateContent call, returning (response, active_model)."""
     fallback_url = gemini_endpoint(fallback_model) if fallback_model else None
     return request_with_backoff(

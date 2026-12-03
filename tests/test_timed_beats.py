@@ -89,6 +89,60 @@ class TimedBeatsTests(unittest.TestCase):
             validate_visual_beats([visual_beat(0, "Blue light"), visual_beat(1, "Green fog")],
                                   ["Blue light scatters."], 18)
 
+    def test_discovery_anchor_matching_handles_quotes_and_rejects_reverse_order(self):
+        script = ['“Watch closely,” she said. A blue light hovers. The screen turns black.']
+        beats = [visual_beat(0, '"Watch closely,"'), visual_beat(1, "A blue light"),
+                 visual_beat(2, "The screen turns")]
+        shorts.validate_discovery_anchors(beats, script)
+        with self.assertRaisesRegex(ValueError, "copy consecutive words"):
+            shorts.validate_discovery_anchors([beats[0], beats[2], beats[1]], script)
+
+    def test_known_speech_timing_moves_a_cut_and_caps_long_holds(self):
+        spoken = ["Amber broadcasts citrus driftwood embers feather granite harbor insect jade kelp leather "
+                  "marble nectar oat pollen quartz river salt tide umber valley wind yarn."]
+        windows = shorts.discovery_beat_windows(spoken, 2)
+        words = spoken[0].split()
+        word_times = [index * .7 if index < 10 else 7 + (index - 10) * .3 for index in range(25)]
+        timed = shorts.discovery_beat_windows(spoken, 3, word_times=word_times)
+        self.assertNotEqual(timed[1]["anchor_text"], windows[1]["anchor_text"])
+        specs = [visual_beat(window["beat_id"], window["anchor_text"]) for window in windows]
+        topic = {"discovery": {"beats": specs, "max_beat_seconds": 6.5}}
+        aligned = [[(word, start, end) for word, start, end in zip(words, word_times, word_times[1:])]]
+        raw = resolve_visual_timeline(topic, aligned, [], [], word_times[-1], subdivide=False)
+        bounded = resolve_visual_timeline(topic, aligned, [], [], word_times[-1])
+        self.assertGreater(raw[0]["end_time"], 6.5)
+        self.assertTrue(all(beat["end_time"] - beat["start_time"] <= 6.5 for beat in bounded))
+
+    def test_timing_replan_uses_one_retry_without_changing_the_script(self):
+        spoken = ["Amber broadcasts citrus driftwood embers feather granite harbor insect jade kelp leather "
+                  "marble nectar oat pollen quartz river salt tide umber valley."]
+        words = spoken[0].split()
+        starts = [index * .7 if index < 10 else 7 + (index - 10) * .3 for index in range(len(words) + 1)]
+        aligned = [[(word, start, end) for word, start, end in zip(words, starts, starts[1:])]]
+        initial = shorts.discovery_beat_windows(spoken, 2)
+        context = {"windows": initial, "subject_keywords": ["amber"], "visual_profile": "general",
+                   "source_text": spoken[0]}
+        old = {"request": {"contents": [{"parts": [{"text": "Editor\n" + json.dumps(context)}]}],
+                           "generationConfig": {"responseSchema": {}}}}
+        topic = {"beats": spoken, "title": "Amber", "category": "Nature",
+                 "discovery": {"beats": [visual_beat(w["beat_id"], w["anchor_text"]) for w in initial]},
+                 "gemini_exchange": {"storyboard": old, "storyboard_retried": False}}
+
+        def reply(role, key, instruction, schema, requests_sent, temperature):
+            updated = json.loads(instruction.split("\n", 1)[1])["windows"]
+            return {"response": {"beats": [
+                {**visual_beat(0, updated[0]["anchor_text"], "amber insect"), "callout_stat": "Amber"},
+                visual_beat(1, updated[1]["anchor_text"], "amber quartz"),
+            ]}}
+
+        with patch.object(shorts, "secret", return_value="test-key"), \
+                patch.object(shorts, "request_discovery_json", side_effect=reply) as request:
+            self.assertTrue(shorts.replan_discovery_timing(topic, [], [(0, starts[-1])], aligned, []))
+            self.assertFalse(shorts.replan_discovery_timing(topic, [], [(0, starts[-1])], aligned, []))
+        request.assert_called_once()
+        self.assertEqual(topic["beats"], spoken)
+        self.assertNotEqual(topic["discovery"]["beats"][1]["anchor_text"], initial[1]["anchor_text"])
+
     def test_legacy_spark_and_modern_payload(self):
         old = shorts.read_json(DATA_DIR / "spark-example.json")
         topic, seconds = parse_idea(json.dumps(old))
@@ -108,50 +162,80 @@ class TimedBeatsTests(unittest.TestCase):
     def test_gemini_request_uses_beat_schema(self):
         body = {
             "title": "Why blue light scatters", "category": "Physics",
-            "hook": "Look at blue light.", "explanation": "Blue light scatters in air.",
+            "hook": "Look at blue light.",
+            "explanation": ("The sky looks blue on a clear day. Sunlight enters the air. "
+                            "Tiny parts of the air scatter the light. Blue travels off in more directions, "
+                            "so we see it overhead."),
             "opening_label": "Blue light", "payoff_label": "Scattering",
             "source": "https://example.org/science/scattering", "trend": "", "instagram_tags": "",
-            "beats": [visual_beat(0, "Look at"), visual_beat(1, "light scatters")],
-            "icon_query": "light", "real_event": False, "event_media_url": "", "event_year": "",
+            "beats": [visual_beat(0, "Look at"), visual_beat(1, "Sunlight enters"), visual_beat(2, "Blue travels")],
+            "icon_query": "light", "real_event": False, "event_year": "",
         }
-        response = Mock(ok=True)
-        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(body)}]}}]}
+        body["core_claim"] = "The sky looks blue on a clear day."
+        body["evidence_excerpt"] = body["core_claim"]
+        body["beats"][0]["callout_stat"] = "Sunlight enters the air"
+        for beat, query in zip(body["beats"], ("light sky", "light air", "light scatter")):
+            beat["search_query"] = query
+        pitch = {"topic": "Blue sky", "angle": "Follow sunlight into the air", "category": "Physics", "source_search_query": "blue sky scattering"}
+        source = {"title": "Scattering", "url": body["source"], "text": body["explanation"] * 5, "kind": "primary"}
+        responses = []
+        for payload in (pitch, {key: value for key, value in body.items() if key != "beats"}, {"beats": body["beats"]}):
+            response = Mock(ok=True)
+            response.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}
+            responses.append(response)
         with patch.object(shorts, "secret", return_value="private-test-key"), \
-                patch.object(shorts.requests, "post", return_value=response):
+                patch.object(shorts.research, "find_source", return_value=source), \
+                patch.object(shorts.rate_limiter, "reserve_model", return_value=True), \
+                patch.object(shorts.requests, "post", side_effect=responses):
             requests = []
             topic = shorts.discover_topic(18, {}, [], requests_sent=requests)
-        schema = requests[0]["generationConfig"]["responseSchema"]
-        self.assertIn("beats", schema["required"])
+        self.assertNotIn("beats", requests[1]["generationConfig"]["responseSchema"]["properties"])
+        schema = requests[2]["generationConfig"]["responseSchema"]
+        self.assertEqual(schema["required"], ["beats"])
         self.assertNotIn("shot_queries", schema["properties"])
-        self.assertEqual(topic["discovery"]["beats"], body["beats"])
+        self.assertEqual(topic["discovery"]["beats"], [{"visual_mode": "footage", **beat} for beat in body["beats"]])
         self.assertNotIn("private-test-key", json.dumps(requests))
 
     def test_discovery_normalizes_beat_queries_callouts_and_stray_diagrams(self):
         body = {
             "title": "Why blue light scatters", "category": "Physics",
-            "hook": "Look at blue light.", "explanation": "Blue light scatters in air molecules.",
+            "hook": "Look at blue light.",
+            "explanation": ("The sky looks blue on a clear day. Sunlight enters the air. "
+                            "Tiny parts of the air scatter the light. Blue travels off in more directions, "
+                            "so we see it overhead."),
             "opening_label": "Blue light", "payoff_label": "Scattering",
             "source": "https://example.org/science/scattering", "trend": "", "instagram_tags": "",
             "beats": [
                 {
                     "beat_id": 0, "anchor_text": "Look at", "visual_type": "stock_video",
                     "search_query": "sunlight",
-                    "callout_stat": "Shortest visible wavelengths scatter much more strongly",
+                    "callout_stat": "Sunlight enters the air",
                     "diagram": {"template": "process", "title": "Stray", "items": [{"label": "A"}, {"label": "B"}]},
                 },
                 {
-                    "beat_id": 1, "anchor_text": "light scatters", "visual_type": "callout_card",
+                    "beat_id": 1, "anchor_text": "Sunlight enters", "visual_type": "callout_card",
                     "search_query": "clear blue daytime sky, Rayleigh scattering molecules",
                 },
+                visual_beat(2, "Blue travels"),
             ],
-            "icon_query": "light", "real_event": False, "event_media_url": "", "event_year": "",
+            "icon_query": "light", "real_event": False, "event_year": "",
         }
-        response = Mock(ok=True)
-        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(body)}]}}]}
+        body["core_claim"] = "The sky looks blue on a clear day."
+        body["evidence_excerpt"] = body["core_claim"]
+        body["beats"][2]["search_query"] = "blue light"
+        pitch = {"topic": "Blue sky", "angle": "Follow sunlight into the air", "category": "Physics", "source_search_query": "blue sky scattering"}
+        source = {"title": "Scattering", "url": body["source"], "text": body["explanation"] * 5, "kind": "primary"}
+        responses = []
+        for payload in (pitch, {key: value for key, value in body.items() if key != "beats"}, {"beats": body["beats"]}):
+            response = Mock(ok=True)
+            response.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}
+            responses.append(response)
         with patch.object(shorts, "secret", return_value="private-test-key"), \
-                patch.object(shorts.requests, "post", return_value=response) as post:
+                patch.object(shorts.research, "find_source", return_value=source), \
+                patch.object(shorts.rate_limiter, "reserve_model", return_value=True), \
+                patch.object(shorts.requests, "post", side_effect=responses) as post:
             topic = shorts.discover_topic(18, {}, [])
-        post.assert_called_once()
+        self.assertEqual(post.call_count, 3)
         beats = topic["discovery"]["beats"]
         self.assertEqual(beats[0]["search_query"], "sunlight blue")
         self.assertLessEqual(len(beats[0]["callout_stat"]), 38)

@@ -27,7 +27,7 @@ from PIL import Image, ImageOps
 from filelock import FileLock, Timeout
 import requests
 
-from src.core import rate_limiter
+from src.core import gemini_models, rate_limiter
 from src.core.local_secrets import cloudflare_credentials, flag, secret
 
 CACHE = CACHE_DIR / "visuals"
@@ -80,31 +80,36 @@ EVIDENCE_HOSTS = {"www.nasa.gov", "science.nasa.gov", "www.usgs.gov", "ocean.si.
                   "www.britishmuseum.org", "www.metmuseum.org", "www.nhm.ac.uk"}
 
 
-def verify_claim_evidence(source, claim, excerpt):
-    """Verify a quoted claim against an approved primary source."""
-    if not (isinstance(claim, str) and isinstance(excerpt, str)
-            and 12 <= len(claim) <= 350 and 30 <= len(excerpt) <= 700):
-        return False
+def fetch_evidence_text(source):
+    """Read public text from an approved source without following redirects."""
     try:
         reference = validate_reference(source)
         if reference.hostname not in EVIDENCE_HOSTS or reference.netloc != reference.hostname:
-            return False
+            return ""
         with requests.get(source, headers=COMMONS_HEADERS, timeout=(4, 8), stream=True,
                           allow_redirects=False) as response:
             if response.status_code != 200 or not response.headers.get("Content-Type", "").startswith(
                     ("text/html", "text/plain")):
-                return False
+                return ""
             body = bytearray()
             for chunk in response.iter_content(32768):
                 body.extend(chunk)
                 if len(body) >= 1_500_000:
                     break
     except (TypeError, ValueError, requests.RequestException):
-        return False
+        return ""
     text = body.decode("utf-8", errors="replace")
-    text = re.sub(r"<(script|style|head)\b[^>]*>.*?</\1\s*>", " ", text, flags=re.I | re.S)
+    text = re.sub(r"<(script|style|head|nav|footer)\b[^>]*>.*?</\1\s*>", " ", text, flags=re.I | re.S)
+    return " ".join(unescape(re.sub(r"<[^>]*>", " ", text)).split())
+
+
+def verify_claim_evidence(source, claim, excerpt):
+    """Verify a quoted claim against an approved primary source."""
+    if not (isinstance(claim, str) and isinstance(excerpt, str)
+            and 12 <= len(claim) <= 350 and 30 <= len(excerpt) <= 700):
+        return False
     normalize = lambda value: " ".join(re.findall(r"[\w]+", value.casefold()))
-    page = normalize(unescape(re.sub(r"<[^>]*>", " ", text)))
+    page = normalize(fetch_evidence_text(source))
     passage = normalize(excerpt)
     normalized_claim = normalize(claim)
     # Direct quotation preserves word order, negation, and numerical qualifiers.
@@ -835,7 +840,7 @@ def select_relevant_candidates(topic, beats_by_id, candidate_pools, *, requests_
     if requests_sent is not None:
         requests_sent.append(payload)
     try:
-        response, _ = rate_limiter.call_gemini(key, payload, model="gemini-3.1-flash-lite", timeout=35)
+        response, _ = rate_limiter.call_gemini(key, payload, fallback_model=gemini_models.FLASH_LITE_ALTERNATE, timeout=35)
         if not response.ok:
             print(f"Visual relevance gate unavailable (HTTP {response.status_code}); using top ranked matches.",
                   file=sys.stderr)

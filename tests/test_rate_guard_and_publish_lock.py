@@ -2,15 +2,25 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from src.analytics.analytics_store import open_store
-from src.core import rate_limiter
+from src.core import gemini_models, rate_limiter
 from src.core.paths import ROOT
 from src.publishing import instagram_publish, publish_lock, queue_publish, youtube
 
 
 class GuardAndPublishTests(unittest.TestCase):
+    def test_call_gemini_falls_back_immediately_on_404(self):
+        with patch.object(rate_limiter, "reserve_slot", side_effect=lambda name, **kwargs: name), \
+                patch.object(rate_limiter.requests, "post", side_effect=[Mock(status_code=404), Mock(status_code=200)]) as post, \
+                patch.object(rate_limiter.time, "sleep") as sleep:
+            response, model = rate_limiter.call_gemini("test", {}, fallback_model=gemini_models.FLASH_LITE_ALTERNATE)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(model, gemini_models.FLASH_LITE_ALTERNATE)
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_not_called()
+
     def setUp(self):
         scratch = TemporaryDirectory(dir=ROOT)
         self.addCleanup(scratch.cleanup)
@@ -38,6 +48,59 @@ class GuardAndPublishTests(unittest.TestCase):
             post.return_value.status_code = 200
             _, model = rate_limiter.call_model("code_3d", "test", {})
             self.assertEqual(model, rate_limiter.MODEL_POOLS["code_3d"][1])
+
+    def test_default_script_waits_and_retries_without_switching_models(self):
+        busy = Mock(status_code=503, headers={})
+        cooldown = Mock(status_code=503, headers={"Retry-After": "240"})
+        accepted = Mock(status_code=200)
+        with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
+                patch.object(rate_limiter.time, "sleep") as sleep, \
+                patch.object(rate_limiter.requests, "post",
+                             side_effect=[busy, busy, busy, cooldown, accepted]):
+            response, model = rate_limiter.call_model("script_default", "test", {})
+        self.assertIs(response, accepted)
+        self.assertEqual(model, "gemini-3.1-flash-lite")
+        self.assertEqual([call.args[0] for call in reserve.call_args_list], [model] * 5)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [30, 60, 120, 240])
+
+    def test_script_waits_for_hydrogen_and_reserves_the_retry(self):
+        limited = Mock(status_code=429, headers={"Retry-After": "75"})
+        accepted = Mock(status_code=200)
+        with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
+                patch.object(rate_limiter.time, "sleep") as sleep, \
+                patch.object(rate_limiter.requests, "post", side_effect=[limited, accepted]):
+            response, model = rate_limiter.call_model("script", "test", {})
+        self.assertIs(response, accepted)
+        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertEqual([call.args[0] for call in reserve.call_args_list], [model, model])
+        sleep.assert_called_once_with(75)
+
+    def test_script_retries_hydrogen_overload_before_fallback(self):
+        overloaded = Mock(status_code=503, headers={})
+        accepted = Mock(status_code=200)
+        with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
+                patch.object(rate_limiter.time, "sleep") as sleep, \
+                patch.object(rate_limiter.requests, "post", side_effect=[overloaded, accepted]):
+            response, model = rate_limiter.call_model("script", "test", {})
+        self.assertIs(response, accepted)
+        self.assertEqual(model, "gemini-4-hydrogen")
+        self.assertEqual([call.args[0] for call in reserve.call_args_list], [model, model])
+        sleep.assert_called_once_with(30)
+
+    def test_script_falls_back_to_flash_after_five_hydrogen_attempts(self):
+        overloaded = Mock(status_code=503, headers={})
+        unavailable = Mock(status_code=404)
+        accepted = Mock(status_code=200)
+        with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
+                patch.object(rate_limiter.time, "sleep") as sleep, \
+                patch.object(rate_limiter.requests, "post",
+                             side_effect=[overloaded] * 5 + [unavailable, accepted]):
+            response, model = rate_limiter.call_model("script", "test", {})
+        self.assertIs(response, accepted)
+        self.assertEqual(model, "gemini-3.6-flash")
+        self.assertEqual([call.args[0] for call in reserve.call_args_list],
+                         ["gemini-4-hydrogen"] * 5 + ["gemini-3.8-flash", "gemini-3.6-flash"])
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [30, 45, 60, 90])
 
     def test_code_3d_external_backup_triggers_when_gemini_pool_exhausted(self):
         self.assertIn("gemini-3.5-flash-lite", rate_limiter.MODEL_POOLS["workhorse"])

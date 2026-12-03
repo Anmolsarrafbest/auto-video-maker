@@ -14,6 +14,14 @@ NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
 
 class AnalyticsEngineTests(unittest.TestCase):
+    def test_prompt_version_survives_analytics_backfill(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as directory:
+            path = Path(directory) / "analytics.db"
+            with store.open_store(path) as db:
+                store.upsert_video(db, "one", {"title": "Bee dance", "prompt_version": "v2"}, NOW.isoformat())
+                store.upsert_video(db, "one", {"title": "Bee dance"}, NOW.isoformat())
+                self.assertEqual(db.execute("SELECT prompt_version FROM videos WHERE video_id='one'").fetchone()[0], "v2")
+
     def test_editing_brief_requires_repeated_dips_in_same_visual_type(self):
         rows = [
             {"video_id": str(i), "runtime_sec": 30, "yt_curve": [[0.3, 0.8], [0.4, 0.6]],
@@ -64,14 +72,17 @@ class AnalyticsEngineTests(unittest.TestCase):
         response.json.return_value = {}
         sent = []
         with patch.object(shorts, "secret", return_value="test-key"), \
-                patch.object(shorts, "call_gemini", return_value=(response, shorts.GEMINI_DEFAULT_MODEL)):
+                patch.object(shorts.research, "find_source", return_value={
+                    "title": "Moon", "url": "https://example.org/moon", "text": "Source text", "kind": "primary",
+                }), \
+                patch.object(shorts.rate_limiter, "call_model", return_value=(response, shorts.GEMINI_DEFAULT_MODEL)):
             with self.assertRaisesRegex(ValueError, "HTTP 503"):
                 shorts.discover_topic(18, {}, ["A planet spins"], subject_area="history", requests_sent=sent,
                                       analytics_guidance=guidance)
         prompt = sent[0]["contents"][0]["parts"][0]["text"]
         context = json.loads(prompt.rsplit("\n", 1)[-1])
         self.assertEqual(context["performance_guidance"], guidance)
-        self.assertEqual(context["avoid_repeating"], ["A planet spins"])
-        self.assertNotIn("subject_area", context)
-        self.assertIn("only if they directly describe", prompt)
+        self.assertEqual(context["avoid_list"], ["A planet spins"])
+        self.assertIsNone(context["subject_area"])
+        self.assertIn("only if it has a direct educational link", prompt)
         self.assertNotIn("yt_views", prompt)

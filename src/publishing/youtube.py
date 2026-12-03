@@ -18,6 +18,22 @@ SCOPES = ["https://www.googleapis.com/auth/youtube.upload",
 ANALYTICS_SCOPE = "https://www.googleapis.com/auth/yt-analytics.readonly"
 
 
+def video_category(category):
+    words = set(re.findall(r"[a-z]+", (category or "").casefold()))
+    for terms, identifier in (
+        ({"history", "education", "educational"}, "27"),
+        ({"science", "technology", "engineering", "physics", "space", "astronomy", "geology",
+          "biology", "ocean", "chemistry", "weather"}, "28"),
+        ({"animals", "animal", "pets", "zoology", "wildlife"}, "15"),
+        ({"travel", "tourism"}, "19"), ({"sports", "sport"}, "17"), ({"music"}, "10"),
+        ({"art", "design", "craft", "howto", "style"}, "26"),
+        ({"gaming", "game"}, "20"), ({"film", "animation"}, "1"),
+    ):
+        if words & terms:
+            return identifier
+    return "27"
+
+
 def verify_published(video_id, token_path, *, timeout=600):
     token = read_token(token_path)
     credentials = Credentials.from_authorized_user_info(token["credentials"], scopes=SCOPES)
@@ -107,7 +123,8 @@ def build_upload_body(meta, visibility, *, publish_at=None, now=None, check_futu
     if len(raw_title) > 100:
         raw_title = raw_title[:100].rsplit(" ", 1)[0].strip() or raw_title[:100]
     content = {
-        "snippet": {"title": raw_title, "description": meta["description"], "categoryId": "28"},
+        "snippet": {"title": raw_title, "description": meta["description"],
+                    "categoryId": video_category(meta.get("category"))},
         "status": {
             "privacyStatus": visibility,
             "selfDeclaredMadeForKids": bool(meta.get("made_for_kids", False)),

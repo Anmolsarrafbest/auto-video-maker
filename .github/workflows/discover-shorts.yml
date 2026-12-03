@@ -23,7 +23,7 @@ on:
         default: ''
         type: string
       hq_script:
-        description: Use Gemini 4 Hydrogen for script generation only (18 RPD cap)
+        description: Prefer Gemini 4 Hydrogen over Gemini 3 Flash Preview for narration
         required: false
         default: false
         type: boolean
@@ -180,7 +180,7 @@ jobs:
           PERFORMANCE_STATE_TOKEN: ${{ secrets.PERFORMANCE_STATE_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           CAN_PUBLIC_PUBLISH: ${{ github.event.repository.private || vars.SPARK_PUBLIC_PUBLISH_ENABLED == 'true' }}
-          ENABLE_EDITORIAL_GATE: ${{ secrets.ENABLE_EDITORIAL_GATE || vars.ENABLE_EDITORIAL_GATE || 'false' }}
+          ENABLE_EDITORIAL_GATE: ${{ secrets.ENABLE_EDITORIAL_GATE || vars.ENABLE_EDITORIAL_GATE || 'true' }}
         run: |
           if [ "$EVENT_NAME" = "schedule" ]; then
             COUNT=$(python -c 'import random; print(random.randint(1, 4))')
@@ -297,13 +297,10 @@ jobs:
         if: always()
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
-          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID || vars.TELEGRAM_CHAT_ID }}
           INSTAGRAM_PAGE_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_PAGE_ACCESS_TOKEN }}
           INSTAGRAM_TOKEN_EXPIRES_AT: ${{ secrets.INSTAGRAM_TOKEN_EXPIRES_AT || vars.INSTAGRAM_TOKEN_EXPIRES_AT }}
           GITHUB_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python -m src.core.notify --status "${{ job.status }}" --summary state/run_summary.json --run-url "$GITHUB_RUN_URL"
+        run: python -m src.core.notify --ntfy-only --status "${{ job.status }}" --summary state/run_summary.json --run-url "$GITHUB_RUN_URL"
       - name: Upload rendered drafts
         if: ${{ (success() || failure()) && (github.event.repository.private || vars.SPARK_SAVE_PUBLIC_ARTIFACTS == 'true') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
