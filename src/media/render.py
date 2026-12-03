@@ -1424,8 +1424,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             if route == "reject":
                 storyboard.pop(key, None)
                 asset = None
-                if (not edit and ephemeral and profile not in ("living", "history") and not spec and duration > 0
-                        and not segment.get("threejs_downgraded")):
+                if ephemeral and not spec and duration > 0:
                     spec = _fallback_threejs_spec(segment, word_lines, start, clipped_end)
                 route = "pure_3d_scene" if spec else "original_clean"
                 segment["visual_director_rejected_asset"] = True
@@ -1433,6 +1432,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
                 route = segment["director_route"]
             if director and not ephemeral and route in ("original_in_3d_stage", "original_with_3d_overlay"):
                 route = "original_clean"
+            if ephemeral and not asset and not spec and duration > 0:
+                spec = _fallback_threejs_spec(segment, word_lines, start, clipped_end)
+                if spec:
+                    route = "pure_3d_scene"
             if director:
                 segment["director_route"] = route
             if not spec or route == "original_clean" or duration <= 0:

@@ -129,3 +129,12 @@ class VisualDirectorTests(unittest.TestCase):
             img = director.thumbnail("ffmpeg", {"kind": "video", "path": "clip.mp4"})
             self.assertEqual(img.size, (960, 180))
             self.assertIn("hstack=inputs=3", " ".join(run.call_args.args[0]))
+
+    def test_fallback_threejs_spec_builds_valid_scene_for_rejected_beat(self):
+        from src.media.render import _fallback_threejs_spec
+
+        word_lines = [[("Whales", 0.2, 0.5), ("sing", 0.55, 0.9), ("deep", 1.0, 1.3)]]
+        spec = _fallback_threejs_spec({"search_query": "whale ocean sound", "anchor_text": "Whales sing deep"},
+                                      word_lines, 0.0, 2.0)
+        self.assertEqual(spec["template"], "orbital_mechanism")
+        self.assertEqual(spec["cue_word"], "whales sing")
