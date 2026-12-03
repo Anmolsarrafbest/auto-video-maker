@@ -25,9 +25,20 @@ PREFIX = "queue-"
 
 def jobs():
     return sorted(
-        (job for job in shorts.completed_jobs() if job.name.startswith(PREFIX)),
+        (job for job in shorts.completed_jobs() if job.name.startswith(PREFIX)
+         or shorts.read_json(job / "metadata.json").get("review_state") == "pending_approval"),
         key=lambda job: ((job / "metadata.json").stat().st_mtime_ns, job.name),
     )
+
+
+def approval_job(name):
+    if re.fullmatch(r"[a-f0-9]{32}", name):
+        from src.publishing.publish_lock import workspace
+
+        job = workspace(name) / "job"
+        if (job / "short.mp4").is_file() and (job / "metadata.json").is_file():
+            return job
+    return shorts.find_job(name, shorts.completed_jobs())
 
 
 def review_signature(job):
@@ -42,10 +53,11 @@ def inspect_draft(video, metadata):
     import imageio_ffmpeg
 
     warnings = []
+    beat_limit = metadata.get("discovery", {}).get("max_beat_seconds", 5)
     for beat in metadata.get("visual_timeline", []):
         duration = beat["end_time"] - beat["start_time"]
-        if duration > 5:
-            warnings.append(f'Visual beat {beat["beat_id"]} holds for {duration:.2f}s (limit 5.0s).')
+        if duration > beat_limit + .001:
+            warnings.append(f'Visual beat {beat["beat_id"]} holds for {duration:.2f}s (limit {beat_limit:.1f}s).')
     probe = [os.getenv("SHORTS_FFMPEG") or imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner",
              "-i", str(video), "-map", "0:a:0", "-vn", "-af", "ebur128=framelog=verbose", "-f", "null", "-"]
     try:
@@ -104,6 +116,24 @@ def qa_gate(job):
     for warning in warnings:
         if warning.startswith("Visual beat "):
             errors.append(warning)
+    timeline = meta.get("visual_timeline") or []
+    discovery = meta.get("discovery") or {}
+    try:
+        editorial_gate(job, meta)
+    except ValueError as error:
+        errors.append(str(error))
+    if timeline:
+        narration_end = meta.get("narration_end_seconds") or duration or 0
+        card_seconds = sum(
+            max(0, min(beat["end_time"], narration_end) - beat["start_time"])
+            for beat in timeline if beat.get("rendered_as") == "callout_card"
+        )
+        if narration_end and card_seconds / narration_end > 1 / 3:
+            errors.append("Text-only fallback cards cover more than a third of the narrated video.")
+        profile = discovery.get("visual_profile")
+        footage_pct = meta.get("explanation_video_clip_pct")
+        if profile == "living" and footage_pct is not None and footage_pct < 50:
+            errors.append(f"Real footage covers only {footage_pct:g}% of the explanation (minimum 50%).")
     return {"passed": not errors, "errors": errors, "warnings": warnings}
 
 
@@ -119,12 +149,15 @@ def approval_matches(job):
 
 
 def editorial_gate(job, metadata=None):
-    """Hold drafts with editorial flags only when ENABLE_EDITORIAL_GATE is enabled."""
-    if not flag("ENABLE_EDITORIAL_GATE"):
-        return
+    """Require signed approval for flagged drafts and unchecked discovery evidence."""
     meta = metadata if metadata is not None else shorts.read_json(job / "metadata.json")
     flags = meta.get("editorial_flags") or []
-    if (flags or meta.get("needs_review")) and not approval_matches(job):
+    discovery = meta.get("discovery") or {}
+    verified = meta.get("evidence_verified")
+    required = (bool(flags or meta.get("needs_review") or discovery.get("script_review")
+                     or discovery.get("narration_length_review"))
+                or verified is False or (discovery and verified is None and flag("ENABLE_EDITORIAL_GATE", True)))
+    if required and not approval_matches(job):
         reason = " ".join(flags) or "This draft needs editorial review."
         raise ValueError(f"{reason} Review the draft and run python -m src.publishing.queue_publish approve {job.name}.")
 
@@ -280,8 +313,8 @@ def status():
     for job in jobs():
         record = job / "upload.json"
         video_id = shorts.read_json(record).get("video_id") if record.is_file() else None
-        stage = "uploaded" if video_id else ("approved" if approval_matches(job) else "awaiting review")
         meta = shorts.read_json(job / "metadata.json")
+        stage = "uploaded" if video_id else ("approved" if approval_matches(job) else "pending_approval")
         direction = meta.get("production")
         treatment_name = (f" | {direction['voice']}, {direction['soundtrack']}"
                           if direction else " | older render")
@@ -291,6 +324,13 @@ def status():
                    f"{result['average_viewed']:.1f}% viewed, {result['engaged_views']} engaged views") if result else ""
         url = f" | https://youtu.be/{video_id}" if video_id else ""
         print(f"{stage:15} {job.name} [{meta['format']}] {meta['title']}{treatment_name}{url}{outcome}")
+    from src.publishing.publish_lock import TMP_RUNS
+
+    for path in sorted(TMP_RUNS.glob("*/job/metadata.json")):
+        meta = shorts.read_json(path)
+        if meta.get("review_state") == "pending_approval":
+            stage = "approved" if approval_matches(path.parent) else "pending_approval"
+            print(f"{stage:15} {path.parents[1].name} {meta['title']}")
 
 
 def record_metrics(args, job):
@@ -347,14 +387,10 @@ def main():
             elif args.command == "publish":
                 publish(args)
             else:
-                candidates = shorts.completed_jobs() if args.command == "approve" else jobs()
-                job = next((item for item in candidates if item.name == args.job), None)
-                if job is None:
-                    raise ValueError("Choose an existing queue job from the status command.")
                 if args.command == "approve":
-                    approve(job, topics)
+                    approve(approval_job(args.job), topics)
                 else:
-                    record_metrics(args, job)
+                    record_metrics(args, shorts.find_job(args.job, jobs()))
     except shorts.Timeout:
         sys.exit("Another Shorts command is running. Try again when it finishes.")
     except shorts.RefreshError:

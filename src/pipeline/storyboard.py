@@ -249,10 +249,10 @@ def validate_diagram(data):
     return {"template": template, "title": title.strip(), "unit": unit.strip(), "items": normalized}
 
 
-def validate_visual_beats(beats, narration, seconds=None):
+def validate_visual_beats(beats, narration, seconds=None, *, max_beats=12):
     minimum = 5 if (seconds is not None and seconds >= 30) else 2
-    if not isinstance(beats, list) or not minimum <= len(beats) <= 12:
-        raise ValueError(f"Supply {minimum} to 12 visual beats.")
+    if not isinstance(beats, list) or not minimum <= len(beats) <= max_beats:
+        raise ValueError(f"Supply {minimum} to {max_beats} visual beats.")
     words = anchor_tokens(" ".join(narration))
     cursor = 0
     positions = []
@@ -408,7 +408,7 @@ def split_sparse_beats(beats, narration_lines, estimated_seconds, *, max_beat_se
     return result
 
 
-def resolve_visual_timeline(topic, word_lines, plan, timings, seconds):
+def resolve_visual_timeline(topic, word_lines, plan, timings, seconds, *, subdivide=True):
     """Map script anchors and legacy slots onto bounded visual segments."""
     discovery = topic.get("discovery", {})
     specs = discovery.get("beats")
@@ -446,7 +446,8 @@ def resolve_visual_timeline(topic, word_lines, plan, timings, seconds):
         end = entries[index + 1][0] if index + 1 < len(entries) else seconds
         if end <= start:
             continue
-        count = max(1, math.ceil((end - start) / MAX_VISUAL_SECONDS))
+        ceiling = discovery.get("max_beat_seconds", MAX_VISUAL_SECONDS)
+        count = max(1, math.ceil((end - start) / ceiling)) if subdivide else 1
         for part in range(count):
             timeline.append({**spec, "anchor_time": anchor_time, "part": part,
                              "start_time": start + (end - start) * part / count,

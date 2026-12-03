@@ -26,7 +26,7 @@ class AutomationTests(unittest.TestCase):
               "core_claim": "Pantone numbered ink colors to standardize printing."}]),
              "Why Every Printer Needed a Swatch")
 
-    def test_unresolved_editorial_flags_hold_only_when_gate_enabled(self):
+    def test_unresolved_editorial_flags_hold_even_when_flag_is_off(self):
         payload = {"title": "Draft", "needs_review": True,
                    "editorial_flags": ["Core claim needs supporting evidence.", "Rights need review."]}
         with TemporaryDirectory(dir=shorts.ROOT) as folder_off:
@@ -36,15 +36,13 @@ class AutomationTests(unittest.TestCase):
                 patch.dict("os.environ", {"ENABLE_EDITORIAL_GATE": "false"}),
                 patch.object(shorts, "record_published_history"),
                 patch.object(shorts.analytics_store, "store_path", return_value=job_off / "performance.db"),
-                patch.object(shorts, "publish",
-                             side_effect=lambda j, *a, **kw: shorts.save_json(j / "upload.json", {"video_id": "abcdefghijk", "visibility": "public"})) as youtube_upload,
-                patch.object(instagram_publish, "publish_reels",
-                             side_effect=lambda jobs, *a, **kw: shorts.save_json(jobs[0] / "instagram.json", {"media_id": "999"})) as instagram_upload,
+                patch.object(shorts, "publish") as youtube_upload,
+                patch.object(instagram_publish, "publish_reels") as instagram_upload,
             ):
                 result = instagram_publish.publish_batch([job_off], "both", raise_on_incomplete=False)[job_off]
-                self.assertEqual([item["status"] for item in result.values()], ["published", "published"])
-                youtube_upload.assert_called_once()
-                instagram_upload.assert_called_once()
+                self.assertEqual([item["status"] for item in result.values()], ["failed", "failed"])
+                youtube_upload.assert_not_called()
+                instagram_upload.assert_not_called()
 
         with TemporaryDirectory(dir=shorts.ROOT) as folder_on:
             job_on = Path(folder_on)
@@ -61,6 +59,20 @@ class AutomationTests(unittest.TestCase):
                 self.assertTrue(all("Rights need review" in item["error"] for item in result.values()))
                 youtube_upload.assert_not_called()
                 instagram_upload.assert_not_called()
+
+    def test_publish_payload_uses_topic_category_and_an_explicit_reel_cover(self):
+        for category, category_id in (("Invention history", "27"), ("Wildlife", "15"), ("Space science", "28")):
+            body = youtube.build_upload_body({"title": "Draft", "description": "Source", "category": category},
+                                             "private")
+            self.assertEqual(body["snippet"]["categoryId"], category_id)
+        with patch.object(queue_publish, "editorial_gate"), \
+                patch.object(queue_publish, "review_signature", return_value={}), \
+                patch.object(instagram_publish, "caption", return_value="Draft"), \
+                patch.object(instagram_publish, "request", side_effect=ValueError("fixture captured")) as request:
+            with self.assertRaisesRegex(ValueError, "fixture captured"):
+                instagram_publish.publish(None, {"account_id": "1"}, Path("fixture"),
+                                          {"account_id": "1", "review": {}}, "2026-12-03")
+        self.assertEqual(request.call_args.kwargs["data"]["thumb_offset"], "1000")
 
     def test_partial_discovery_persists_youtube_and_retries_instagram_only(self):
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
@@ -279,63 +291,92 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(summary, {})
         self.assertEqual(summary_text, "Uploaded 1 draft cleanly")
 
-    def test_discovery_accepts_long_natural_narration_without_17s_25s_cap(self):
-        explanation = " ".join(f"Sentence number {i} explains how deep ocean vents support life." for i in range(1, 13))
+    def test_discovery_locks_the_script_before_planning_beats(self):
+        prompt = (shorts.ROOT / "prompts" / "script_v2.md").read_text(encoding="utf-8")
+        hook, explanation = prompt.split("\n\n")[4:6]
+        short_explanation = explanation.split(" He won a Nobel Prize")[0]
         body = {
-            "title": "Deep ocean vents", "category": "Ocean",
-            "hook": "Look at volcanic chimneys on the dark sea floor.",
-            "explanation": explanation,
-            "opening_label": "Ocean vents", "payoff_label": "Chemical life",
-            "source": "https://example.org/science/vents", "trend": "", "instagram_tags": "",
-            "beats": [
-                {"beat_id": 0, "anchor_text": "Look at volcanic", "visual_type": "stock_video", "search_query": "ocean vent"},
-                {"beat_id": 1, "anchor_text": "Sentence number 1", "visual_type": "stock_video", "search_query": "deep sea"},
-                {"beat_id": 2, "anchor_text": "Sentence number 4", "visual_type": "diagram", "search_query": "vent diagram"},
-                {"beat_id": 3, "anchor_text": "Sentence number 8", "visual_type": "stock_video", "search_query": "tube worms"},
-            ],
-            "icon_query": "ocean", "real_event": False, "event_media_url": "", "event_year": "",
+            "title": "How bees share directions", "category": "Animal behavior",
+            "hook": hook, "explanation": explanation,
+            "opening_label": "Bee dance", "payoff_label": "Just a dance",
+            "instagram_tags": ["#Bees"], "subject_keywords": ["bee"], "icon_query": "bee",
+            "visual_profile": "living", "real_event": True, "event_year": "1973", "core_claim": "She just found fresh flowers far away.",
+            "evidence_excerpt": "She just found fresh flowers far away.",
         }
-        response = Mock(ok=True)
-        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(body)}]}}]}
-        for target in (None, 17):
-            with patch.object(shorts, "secret", return_value="key"), \
-                    patch.object(shorts.requests, "post", return_value=response) as post:
-                topic = shorts.discover_topic(target, {}, [])
-            post.assert_called_once()
-            self.assertEqual(topic["beats"][1], explanation)
+        source = {"title": "Bee dance", "url": "https://example.org/bees", "kind": "primary",
+                  "text": f"{hook} {explanation} The field observations came from research at the hive in 1973."}
+        pitch = {"topic": "Bee dance", "angle": "How a bee gives directions", "category": "Animal behavior", "trend": "Bee research",
+                 "source_search_query": "honey bee dance"}
+        words = (hook + " " + explanation).split()
+        for case in ("normal", "revised", "manual_review"):
+            final_explanation = short_explanation if case == "manual_review" else explanation
+            beats = [{"beat_id": window["beat_id"], "anchor_text": window["anchor_text"],
+                      "visual_type": "stock_video", "search_query": f"bee {detail}",
+                      **({"callout_stat": "fresh flowers"} if not window["beat_id"] else {})}
+                     for detail, window in zip("dance hive wings pollen flower trail antennae flight food".split(),
+                                               shorts.discovery_beat_windows([hook, final_explanation], 9))]
+            answers = [pitch, body]
+            if case != "normal":
+                answers[-1] = {**body, "explanation": short_explanation}
+                answers.append({"hook": hook, "explanation": final_explanation, "core_claim": body["core_claim"],
+                                "source": "https://example.org/wrong"})
+            if case == "revised":
+                answers.append({"beats": [{**beats[0], "anchor_text": "look at"}, *beats[1:]]})
+            answers.append({"beats": beats})
+            responses = [Mock(ok=True, status_code=200, **{
+                "json.return_value": {"candidates": [{"content": {"parts": [{"text": json.dumps(answer)}]}}]},
+            }) for answer in answers]
+            sent = []
+            with patch.object(shorts, "secret", return_value="test-key"), \
+                    patch.object(shorts.research, "find_source", return_value=source), \
+                    patch.object(shorts.rate_limiter, "reserve_model", return_value=True), \
+                    patch.object(shorts.requests, "post", side_effect=responses) as post:
+                topic = shorts.discover_topic(52, {"US": ["Bee research"]}, [], requests_sent=sent, managed=True)
+            self.assertEqual(len(words), 115)
+            self.assertEqual(topic["beats"], [hook, final_explanation])
+            self.assertEqual(post.call_count, len(answers))
+            self.assertIn("gemini-3.1-flash-lite", post.call_args_list[0].args[0])
+            self.assertIn("gemini-3-flash-preview", post.call_args_list[1].args[0])
+            self.assertIn("gemini-3.1-flash-lite", post.call_args_list[-1].args[0])
+            self.assertEqual([sent[i]["generationConfig"]["temperature"] for i in (0, 1, -1)], [.4, .7, .15])
+            script_context = json.loads(sent[1]["contents"][0]["parts"][0]["text"].rsplit("\n", 1)[1])
+            self.assertEqual(set(script_context), {"topic", "angle", "trend", "source_text"})
+            self.assertEqual(topic["prompt_version"], "v2")
+            self.assertIn(source["text"], sent[1]["contents"][0]["parts"][0]["text"])
+            self.assertIn(final_explanation, sent[-1]["contents"][0]["parts"][0]["text"])
+            self.assertEqual(topic["source"], source["url"])
+            self.assertEqual(topic["discovery"]["event_year"], "1973")
+            self.assertEqual(topic["discovery"]["trend"], "Bee research")
+            self.assertEqual(bool(topic["editorial_flags"]), case == "manual_review")
+            self.assertEqual("revision" in topic["gemini_exchange"], case != "normal")
+            if case == "revised":
+                self.assertIn("violations", sent[2]["contents"][0]["parts"][0]["text"])
+                self.assertEqual(sent[2]["generationConfig"]["responseSchema"]["required"],
+                                 ["hook", "explanation", "core_claim"])
+                self.assertIn("Correct the storyboard only", sent[-1]["contents"][0]["parts"][0]["text"])
 
-    def test_discovery_condenses_and_gracefully_trims_over_85s_scripts(self):
-        long_sentences = [
-            f"Fact block {i} reveals how ancient builders mixed volcanic ash with warm seawater carefully."
-            for i in range(1, 18)
-        ]
-        body = {
-            "title": "Ancient Roman Concrete", "category": "History",
-            "hook": "Touch harbor concrete poured two thousand years ago.",
-            "explanation": " ".join(long_sentences),
-            "opening_label": "Roman concrete", "payoff_label": "Self healing",
-            "source": "https://example.org/history/concrete", "trend": "", "instagram_tags": "",
-            "beats": [
-                {"beat_id": 0, "anchor_text": "Touch harbor concrete", "visual_type": "archival", "search_query": "roman harbor"},
-                {"beat_id": 1, "anchor_text": "Fact block 1", "visual_type": "stock_video", "search_query": "volcanic ash"},
-                {"beat_id": 2, "anchor_text": "Fact block 17", "visual_type": "stock_video", "search_query": "ancient stone"},
-            ],
-            "icon_query": "column", "real_event": False, "event_media_url": "", "event_year": "",
-        }
-        response = Mock(ok=True)
-        response.json.return_value = {"candidates": [{"content": {"parts": [{"text": json.dumps(body)}]}}]}
-        requests_sent = []
-        with patch.object(shorts, "secret", return_value="key"), \
-                patch.object(shorts.requests, "post", return_value=response) as post:
-            topic = shorts.discover_topic(None, {}, [], requests_sent=requests_sent)
-        self.assertEqual(post.call_count, 3)
-        self.assertIn("Condense", requests_sent[1]["contents"][0]["parts"][0]["text"])
-        self.assertTrue(topic.get("script_warnings"))
-        self.assertLessEqual(sum(len(line.split()) for line in topic["beats"]), 190)
-        self.assertTrue(topic["beats"][1].endswith("."))
-        beat_ids = [b["beat_id"] for b in topic["discovery"]["beats"]]
-        self.assertEqual(beat_ids, list(range(len(beat_ids))))
-        self.assertGreaterEqual(len(beat_ids), 6)
+    def test_discovery_rejects_a_long_tail_without_an_anchor(self):
+        with self.assertRaisesRegex(ValueError, "at most 16"):
+            shorts.validate_discovery_anchors(
+                [{"anchor_text": "Look here."}, {"anchor_text": "the long"}],
+                ["Look here.", "the long tail has far more than fourteen spoken words with no other visual cue at all"],
+            )
+
+    def test_off_target_narration_requires_approval_even_with_editorial_gate_off(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as folder:
+            job = Path(folder)
+            (job / "short.mp4").write_bytes(b"fixture")
+            shorts.save_json(job / "metadata.json", {"needs_review": True, "production": {"production_revision": 2},
+                             "discovery": {"narration_length_review": True},
+                             "editorial_flags": ["Narration still too short."],
+                             "qa": {"duration_seconds": 48, "integrated_lufs": -14}})
+            with patch.dict("os.environ", {"ENABLE_EDITORIAL_GATE": "false"}):
+                with self.assertRaisesRegex(ValueError, "Narration still too short"):
+                    queue_publish.editorial_gate(job)
+                self.assertFalse(queue_publish.qa_gate(job)["passed"])
+                shorts.save_json(job / "review.json", queue_publish.review_signature(job))
+                queue_publish.editorial_gate(job)
+                self.assertTrue(queue_publish.qa_gate(job)["passed"])
 
     def test_audio_driven_render_job_and_post_tts_85s_trim(self):
         with TemporaryDirectory(dir=shorts.ROOT) as directory:
@@ -413,6 +454,69 @@ class AutomationTests(unittest.TestCase):
                 "qa": {"duration_seconds": 87.0, "integrated_lufs": -14.0, "warnings": []}
             })
             self.assertFalse(queue_publish.qa_gate(over_job)["passed"])
+
+    def test_discovery_replaces_idea_when_render_lacks_visual_coverage(self):
+        first = {"id": "first-option", "title": "First idea"}
+        second = {"id": "next-option", "title": "Next idea"}
+        with TemporaryDirectory(dir=shorts.ROOT) as folder, \
+                patch.object(shorts, "new_output_batch", return_value=Path(folder)), \
+                patch.object(shorts, "discovery_avoid_titles", return_value=[]), \
+                patch.object(shorts.analytics_engine, "get_generation_guidance", return_value={}), \
+                patch.object(shorts.visuals, "cache_storyboard"), \
+                patch.object(shorts, "discovery_treatment", side_effect=lambda topic, _: topic), \
+                patch.object(shorts, "discover_topic", side_effect=[first, second]) as discover, \
+                patch.object(shorts, "render_job", side_effect=[
+                    shorts.DiscoveryVisualCoverageError("Missing footage"), None,
+                ]) as render, \
+                patch("src.publishing.queue_publish.qa_gate", return_value={"passed": True, "errors": [], "warnings": []}), \
+                patch("sys.argv", ["shorts.py", "discover-batch", "--count", "1", "--platform", "draft"]):
+            shorts.run_discover_batch(shorts.cli(), [], lambda: {})
+        self.assertEqual(discover.call_args_list[1].args[2], [first])
+        self.assertEqual(render.call_count, 2)
+        self.assertTrue(render.call_args.kwargs["require_visual_coverage"])
+
+    def test_managed_discovery_passes_threejs_once(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as directory, \
+                patch.object(shorts, "new_output_batch", return_value=Path(directory)), \
+                patch.object(shorts, "discovery_avoid_titles", return_value=[]), \
+                patch.object(shorts.analytics_engine, "get_generation_guidance", return_value={}), \
+                patch.object(shorts, "discover_topic", side_effect=RuntimeError("Reached discovery")) as discover, \
+                patch("sys.argv", ["shorts.py", "discover-batch", "--platform", "draft", "--offline",
+                                   "--threejs-mode", "ephemeral"]):
+            with self.assertRaisesRegex(ValueError, "No discovery Shorts were rendered"):
+                shorts.run_discover_batch(shorts.cli(), [], lambda: {})
+        discover.assert_called_once()
+        self.assertTrue(discover.call_args.kwargs["use_threejs"])
+        self.assertTrue(discover.call_args.kwargs["managed"])
+
+    def test_unexpected_slot_failure_is_logged_and_next_slot_is_rendered(self):
+        topic = {"id": "next-topic", "title": "Bee flight"}
+        with TemporaryDirectory(dir=shorts.ROOT) as directory, \
+                patch.object(shorts, "new_output_batch", return_value=Path(directory)), \
+                patch.object(shorts, "discovery_avoid_titles", return_value=[]), \
+                patch.object(shorts.analytics_engine, "get_generation_guidance", return_value={}), \
+                patch.object(shorts, "discover_topic", side_effect=[RuntimeError("first slot crash"), topic]), \
+                patch.object(shorts, "discovery_treatment", return_value=topic), \
+                patch.object(shorts, "render_job") as render, \
+                patch.object(notify, "notify_discovery_slot") as alert, \
+                patch.object(queue_publish, "qa_gate", return_value={"passed": True, "warnings": []}), \
+                patch("sys.argv", ["shorts.py", "discover-batch", "--count", "2", "--platform", "draft",
+                                   "--offline", "--delay-seconds", "0"]):
+            shorts.run_discover_batch(shorts.cli(), [], lambda: {})
+            summary = shorts.read_json(Path(directory) / "run_summary.json")
+        self.assertEqual(summary["completed_renders"], 1)
+        self.assertIn("RuntimeError: first slot crash", summary["items"][0]["traceback_snippet"])
+        alert.assert_called_once()
+        render.assert_called_once()
+
+    def test_generate_discover_uses_the_batch_entrypoint(self):
+        with patch.object(shorts, "run_discover_batch") as batch, \
+                patch.object(shorts, "completed_jobs", return_value=[]), \
+                patch("sys.argv", ["shorts.py", "generate", "--discover", "--count", "2", "--publish-both"]):
+            shorts.run(shorts.cli())
+        self.assertEqual(batch.call_args.args[0].platform, "both")
+        self.assertEqual(batch.call_args.args[0].count, 2)
+        self.assertEqual(batch.call_args.args[0].delay_seconds, 0)
 
     def test_discover_batch_runs_audio_driven_without_preset_seconds(self):
         seen_seconds = []

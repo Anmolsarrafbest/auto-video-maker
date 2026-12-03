@@ -1227,7 +1227,7 @@ def _fallback_threejs_spec(segment, word_lines, start, end):
 
 def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *,
            archive_path=None, use_clip=False, visual=None, storyboard=None, icon=None,
-           source_visuals=None, scene_directory=None, director_key=None):
+           source_visuals=None, scene_directory=None, director_key=None, caption_timeline=None):
     import imageio_ffmpeg
 
     ffmpeg = os.getenv("SHORTS_FFMPEG") or imageio_ffmpeg.get_ffmpeg_exe()
@@ -1241,8 +1241,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     director = scene_directory is not None
     audit = []
     plan = spoken_plan(topic, beats)
-    print("Aligning captions to narration.", flush=True)
-    word_lines, caption_timing = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
+    if caption_timeline is None:
+        print("Aligning captions to narration.", flush=True)
+        caption_timeline = build_word_timeline(wav_path, topic.get("language", "en"), plan, timings)
+    word_lines, caption_timing = caption_timeline
     visual_timeline = resolve_visual_timeline(topic, word_lines, plan, timings, seconds)
     if source_visuals:
         sourced, sourced_icon = source_visuals(topic)
