@@ -121,6 +121,29 @@ class GuardAndPublishTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in reserve.call_args_list], [
             "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         ])
+
+    def test_discovery_budget_cascades_past_hydrogen_and_38_to_flash_lite(self):
+        now = [0.0]
+        def sleep(delay):
+            now[0] += delay
+        budget = rate_limiter.DiscoveryGeminiBudget(clock=lambda: now[0], sleep=sleep)
+        accepted = Mock(status_code=200)
+        pool = rate_limiter.MODEL_POOLS["script_narration"]
+        sender = Mock(side_effect=[
+            rate_limiter.requests.ReadTimeout,
+            Mock(status_code=503), Mock(status_code=503),
+            Mock(status_code=503), Mock(status_code=503),
+            accepted,
+        ])
+        with patch.object(rate_limiter, "reserve_model", return_value=True):
+            result = budget.request("script", pool, sender, 100, timeout=22)
+        self.assertEqual(result, (accepted, "gemini-3.5-flash-lite"))
+        self.assertEqual([call.args[0] for call in sender.call_args_list], [
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash", "gemini-3.8-flash",
+            "gemini-3.6-flash", "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+        ])
     def test_code_3d_external_backup_triggers_when_gemini_pool_exhausted(self):
         self.assertIn("gemini-3.5-flash-lite", rate_limiter.MODEL_POOLS["workhorse"])
         self.assertIn("gemini-3.8-flash", rate_limiter.MODEL_POOLS["code_3d"])

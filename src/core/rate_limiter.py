@@ -148,10 +148,14 @@ class DiscoveryGeminiBudget:
         start = self.clock()
         deadline = start + 90
         last = None
-        attempt = transient_failures = 0
+        attempt = 0
         backoff = 0
         for model in pool:
-            while self.failures[model] < 2 and self.clock() >= self.cooldown.get(model, 0):
+            max_failures = 1 if (model == HYDROGEN and len(pool) > 2) else 2
+            model_failures = 0
+            if len(pool) > 2:
+                backoff = 0
+            while self.failures[model] < max_failures and self.clock() >= self.cooldown.get(model, 0):
                 remaining = deadline - self.clock()
                 if remaining <= backoff + 1:
                     break
@@ -181,7 +185,8 @@ class DiscoveryGeminiBudget:
                 if status is not None and status < 400:
                     return last
                 self.failures[model] += 1
-                if self.failures[model] == 2:
+                model_failures += 1
+                if self.failures[model] == max_failures:
                     print(f"[{stage}] {model} paused for the rest of the discovery batch.", flush=True)
                 if status is not None and status not in FAILOVER_STATUS:
                     return last
@@ -193,10 +198,7 @@ class DiscoveryGeminiBudget:
                             delay = 60
                         self.cooldown[model] = self.clock() + delay
                     break
-                transient_failures += 1
-                if transient_failures >= 3:
-                    return last
-                backoff = (5, 15)[transient_failures - 1]
+                backoff = (5, 15)[min(model_failures - 1, 1)]
         return last
 
 
