@@ -684,7 +684,7 @@
     "date": "2026-12-09",
     "title": "How Asymmetrical Owl Ears Help Them Hunt in Total Darkness #shorts #AnimalBiology #Owl",
     "topic_id": "discovered-owl-ear-symmetry",
-    "youtube_url": "",
+    "youtube_url": "https://youtu.be/h1xJjzws-DQ",
     "instagram_url": "https://www.instagram.com/reel/Dgto42fNrn3/",
     "qa_warnings": [
       "Exported runtime 30s differs from the 52s target by more than 25%."
@@ -705,6 +705,15 @@
       "#sound"
     ],
     "category": "Animal Biology",
-    "published_at": "2026-12-09T03:43:10.985712+00:00"
+    "published_at": "2026-12-09T03:43:10.985712+00:00",
+    "video_id": "h1xJjzws-DQ",
+    "youtube_hashtags": [
+      "#shorts",
+      "#animalbiology",
+      "#owl",
+      "#ears",
+      "#sound"
+    ],
+    "yt_published_at": "2026-12-09T03:55:11.199244+00:00"
   }
 ]
