@@ -27,7 +27,7 @@ jobs:
       SHORTS_FPS: ${{ vars.SHORTS_FPS || '30' }}
       ENABLE_THREEJS: ${{ vars.ENABLE_THREEJS || 'false' }}
       THREEJS_GL_BACKEND: swiftshader
-      SHORTS_KOKORO_VOICE: ${{ vars.SHORTS_KOKORO_VOICE || 'auto' }}
+      SHORTS_KOKORO_VOICE: ${{ vars.SHORTS_KOKORO_VOICE || 'af_heart' }}
       ENABLE_PEXELS: ${{ vars.ENABLE_PEXELS || 'false' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

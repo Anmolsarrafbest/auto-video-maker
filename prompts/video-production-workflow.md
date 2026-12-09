@@ -1,0 +1,11 @@
+# Voyager-style video production
+
+The user selects the topic. Research it against primary sources and use the Voyager reference as a production standard.
+
+- Default to Kokoro `af_heart`, the narrator in the approved owl Short, for English narration in both episodes and teasers. Align the generated WAV with Whisper and record the timing method in `timings.json`. If the user explicitly requests a different accent, use Edge TTS at −5% with WordBoundary enabled and choose the requested locale. For an Indian English override use Prabhat Neural or Neerja Neural.
+- Build one coherent Three.js/WebGL project. Use Vite where needed and provide a deterministic time-based render entry point. For space scenes, use layered stars, purposeful procedural geometry, rim lighting, and selective EffectComposer bloom. Use verifiably licensed footage and photographs where they add evidence. Label reconstructions.
+- Use Playwright and FFmpeg at 30 fps, H.264/yuv420p. Default to 1920×1080 for long episodes and 1080×1920 for Shorts. Derive cuts, graphic cues and caption groups from speech timings. Keep 3–4-word teaser captions and HUD text inside platform-safe margins. Use quiet music and restrained effects, with narration around −14 LUFS and adequate headroom.
+- Inspect at least six QA keyframes and fix overlap, clipping, poor framing, or blank graphics. Render a 15-second preview before the full export. Verify runtime, aspect ratio, and full MP4 decode.
+- Long episodes explain the story. Teasers open with a question and point to the full episode. Save every episode in a new timestamped folder and honor the user's upload approval instructions.
+
+Run `python scripts/narration.py <episode-folder>` with the project dependencies and `kokoro-onnx` installed. Run `python -m src.pipeline.shorts setup-kokoro` and `python -m src.pipeline.shorts setup-captions` to cache the voice and alignment models. The episode folder supplies `script.json` with `long` and `teaser` arrays of `[scene, title, narration]`, along with the corresponding music WAVs. The default writes into `kokoro-review/`. For an explicit accent override, install `edge-tts` and pass the matching `--locale` to write into `edge-review/`.

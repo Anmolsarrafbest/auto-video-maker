@@ -11,6 +11,7 @@ JOE = "en_US-joe-medium"
 INDIAN_ENGLISH = "Microsoft Heera"
 HINDI = "Recorded Hindi narration"
 KOKORO = "Kokoro ONNX"
+DEFAULT_KOKORO_VOICE = "af_heart"
 ATTRIBUTION = (
     "Narration synthesized with Piper en_US-hifi_tts_92-medium, trained on the voice of "
     "Cori Samuel (Hi-Fi TTS reader 92), CC BY 4.0. The audio is synthesized. "
@@ -103,7 +104,7 @@ def treatment(topic):
     }
     if language != "en":
         result["language"] = language
-    kokoro_voice = secret("SHORTS_KOKORO_VOICE").strip() or ("auto" if topic.get("threejs_mode") else "")
+    kokoro_voice = secret("SHORTS_KOKORO_VOICE").strip() or (DEFAULT_KOKORO_VOICE if topic.get("threejs_mode") else "")
     if language == "en" and kokoro_voice:
         if kokoro_voice == "auto":
             kokoro_voice = {VOICE: "af_heart", ALBA: "bf_emma", JOE: "am_michael"}[voice]

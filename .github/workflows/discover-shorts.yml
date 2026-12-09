@@ -67,7 +67,7 @@ jobs:
       ENABLE_THREEJS: ${{ vars.ENABLE_THREEJS || 'false' }}
       THREEJS_GL_BACKEND: swiftshader
       SHORTS_FPS: ${{ vars.SHORTS_FPS || '30' }}
-      SHORTS_KOKORO_VOICE: ${{ vars.SHORTS_KOKORO_VOICE || 'auto' }}
+      SHORTS_KOKORO_VOICE: ${{ vars.SHORTS_KOKORO_VOICE || 'af_heart' }}
       ENABLE_PEXELS: ${{ vars.ENABLE_PEXELS || 'false' }}
       NARRATION_SPEED: ${{ vars.NARRATION_SPEED || '1.0' }}
       PERFORMANCE_STATE_REPOSITORY: ${{ vars.PERFORMANCE_STATE_REPOSITORY }}

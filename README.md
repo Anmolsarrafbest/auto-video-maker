@@ -10,14 +10,15 @@ engine and cache the model once:
 ```powershell
 python -m pip install "kokoro-onnx>=0.4.7,<1"
 python -m src.pipeline.shorts setup-kokoro
-$env:SHORTS_KOKORO_VOICE = 'auto'
+$env:SHORTS_KOKORO_VOICE = 'af_heart'
 python -m src.pipeline.shorts generate --topic moon-distance --seconds 15 --offline
 ```
 
-Set `SHORTS_KOKORO_VOICE=auto` in `.env` to use a rotating set of stock voices
-for English drafts, or select a voice such as `af_heart`. Clear the setting
-to use Piper. Existing regional voice settings take precedence for non-default
-English editions. Narration and captions use the same script and timing plan.
+Set `SHORTS_KOKORO_VOICE=af_heart` in `.env` to match the narrator used in the
+owl Short. Use `auto` if you want rotating voices again. An unset value uses
+Piper for standard local jobs and Kokoro for managed Three.js jobs. Explicit
+regional voice settings still take precedence. Narration and captions use the
+same script and timing plan.
 
 The renderer exports 1080×1920 H.264 with stereo AAC (192 kbps target). Set these
 in the ignored project `.env`:
