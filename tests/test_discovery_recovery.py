@@ -97,6 +97,17 @@ class DiscoveryRecoveryTests(unittest.TestCase):
                 self.assertEqual(repaired[1]["search_query"], beats[1]["search_query"])
                 self.assertEqual(len(list((run / "storyboard-rejections").glob("*.json"))), 1 if reply == expected else 2)
 
+    def test_hydrogen_narration_can_wait_two_minutes(self):
+        for stage in ("script", "revise"):
+            with self.subTest(stage=stage), patch.object(rate_limiter, "reserve_model", return_value=True):
+                budget = rate_limiter.DiscoveryGeminiBudget(clock=lambda: 100, sleep=Mock())
+                send = Mock(side_effect=[Mock(status_code=404), Mock(status_code=200)])
+                budget.request(stage, (gemini_models.HYDROGEN, gemini_models.FLASH_LITE), send, 100, timeout=22)
+                hydrogen, fallback = [call.args[1] for call in send.call_args_list]
+                self.assertEqual(hydrogen.read_timeout, 120)
+                self.assertGreaterEqual(hydrogen.total, hydrogen.connect_timeout + hydrogen.read_timeout)
+                self.assertEqual(fallback.read_timeout, 22)
+
     def test_bounded_retries_circuit_breaker_and_stage_quota(self):
         now = 100.0
         delays = []

@@ -2,8 +2,6 @@ name: Five-Short cloud pilot
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '7 13 * * *'
 
 concurrency:
   group: shorts-public-pilot

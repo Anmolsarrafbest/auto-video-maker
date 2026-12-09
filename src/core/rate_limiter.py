@@ -146,7 +146,8 @@ class DiscoveryGeminiBudget:
 
     def request(self, stage, pool, send, tokens, *, timeout):
         start = self.clock()
-        deadline = start + 90
+        hydrogen_narration = HYDROGEN in pool and stage in ("script", "revise")
+        deadline = start + (360 if hydrogen_narration else 90)
         last = None
         attempt = 0
         backoff = 0
@@ -162,7 +163,7 @@ class DiscoveryGeminiBudget:
                 if backoff:
                     self.sleep(backoff)
                     backoff = 0
-                if not reserve_model(model, tokens, stage=stage, wait_seconds=deadline - self.clock() - 1,
+                if not reserve_model(model, tokens, stage=stage, wait_seconds=min(65, deadline - self.clock() - 1),
                                      sleep=self.sleep):
                     break
                 remaining = deadline - self.clock()
@@ -173,7 +174,8 @@ class DiscoveryGeminiBudget:
                 tag = f"[{stage}] model={model} attempt={attempt}"
                 print(f"{tag} elapsed_seconds={self.clock() - start:.2f} request", flush=True)
                 try:
-                    response = send(model, HttpTimeout(total=remaining, connect=4, read=min(timeout, 22)))
+                    read_timeout = 120 if hydrogen_narration and model == HYDROGEN else min(timeout, 22)
+                    response = send(model, HttpTimeout(total=remaining, connect=4, read=read_timeout))
                 except (requests.Timeout, requests.ConnectionError) as error:
                     outcome = type(error).__name__
                     status = None

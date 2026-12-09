@@ -299,6 +299,17 @@ def place_visual(shot, position, time, *, portrait=False, full_bleed=False):
     return img
 
 
+def place_photo(source):
+    """Fit the entire photo over a soft background without cropping its edges."""
+    small = ImageOps.fit(source, (270, 480), Image.Resampling.BILINEAR)
+    blur = small.filter(ImageFilter.GaussianBlur(18))
+    backdrop = Image.blend(blur, Image.new("RGB", blur.size, (8, 12, 23)), .55)
+    frame = backdrop.resize(OUTPUT_SIZE, Image.Resampling.BILINEAR)
+    photo = ImageOps.contain(source, OUTPUT_SIZE, Image.Resampling.LANCZOS)
+    frame.paste(photo, ((frame.width - photo.width) // 2, (frame.height - photo.height) // 2))
+    return frame
+
+
 @lru_cache(maxsize=72)
 def lunar_sphere(phase):
     """Project a lit, rotating procedural sphere. This is a diagram, not a lunar map."""
@@ -576,6 +587,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
     def native_size(width, height):
         return round(width * coordinate_scale), round(height * coordinate_scale)
 
+    photo_frames = {}
+
     def discovery_shot(slot, time):
         segment = visual_timeline[slot]
         elapsed = time - segment["start_time"]
@@ -650,6 +663,11 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             shot = camera_shot(source, native_size(WIDTH, 405), elapsed, duration, zoom=0, reframe=0)
             return (place_visual(shot, native_size(0, 294), time, portrait=False, full_bleed=False),
                     record.get("context_label") if record else None)
+        if classification == "image" and not record.get("synthetic"):
+            segment["photo_framing"] = "contain"
+            if key not in photo_frames:
+                photo_frames[key] = place_photo(source)
+            return photo_frames[key].copy(), record.get("context_label")
         move = photo_toggle.get(key, "in" if slot % 2 == 0 else "out")
         zoom = .12 if classification == "image" else .04
         segment["full_bleed"] = True
@@ -689,7 +707,8 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             img, visual_context = discovery_shot(slot, time)
             transition = min(.24, (active_segment["end_time"] - active_segment["start_time"]) / 2)
             blend = ease_cubic((time - shot_starts[slot]) / transition)
-            if slot and blend < 1 and visual_timeline[slot - 1]["beat_id"] != active_segment["beat_id"]:
+            if (slot and blend < 1 and visual_timeline[slot - 1]["beat_id"] != active_segment["beat_id"]
+                    and not storyboard.get(active_segment["beat_id"], {}).get("continues_previous_clip")):
                 first = math.ceil(shot_starts[slot] * fps)
                 if transition_frames and transition_slot != slot:
                     transition_slot = slot
@@ -747,8 +766,13 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
                 source = photograph
             portrait = source.height > source.width
             size = OUTPUT_SIZE if portrait else native_size(WIDTH, 405)
-            shot = camera_shot(source, size, time, archive_duration, zoom=.08)
-            archive_canvas = place_visual(shot, native_size(0, 310), time, portrait=portrait)
+            shot = camera_shot(source, size, time, archive_duration, zoom=.08) if show_clip else None
+            if show_clip:
+                archive_canvas = place_visual(shot, native_size(0, 310), time, portrait=portrait)
+            else:
+                if "archive" not in photo_frames:
+                    photo_frames["archive"] = place_photo(source)
+                archive_canvas = photo_frames["archive"].copy()
             img = archive_canvas if opacity == 1 else Image.blend(img, archive_canvas, opacity)
         if archive_counts is not None and show_clip and opacity >= .5 and time - clip_start < len(clip) / fps:
             archive_counts.append(time)
@@ -765,7 +789,7 @@ def frames(topic, beats, timings, seconds, archive_path=None, clip=(), diagram=(
             draw.text((69, 149), badge, font=badge_font, fill=accent, anchor="lm")
         if evidence_edit:
             draw_evidence_edit(draw, evidence_edit, time, accent)
-        if visual_context:
+        if visual_context and visual_context.strip().casefold() != "illustrative stock":
             draw.text((360, 748), visual_context, font=label_font,
                       fill="#F7F3EA", anchor="mm", stroke_width=2, stroke_fill="#121827")
         if (active_segment and active_segment["rendered_as"] != "callout_card"
@@ -964,7 +988,7 @@ def narration(beats, seconds, voice_path, destination, *, topic=None):
 
 
 def plan_video_windows(storyboard, timeline, duration_for):
-    """Assign non-overlapping video windows with max 2 uses per clip (non-consecutive) and max 1 use per photo."""
+    """Assign non-overlapping windows, extending a relevant clip through adjacent gaps."""
     planned = dict(storyboard)
     specs = {segment["beat_id"]: segment for segment in timeline}
     spans = {}
@@ -1002,8 +1026,11 @@ def plan_video_windows(storyboard, timeline, duration_for):
         start = used_until.get(path, 0)
         first, last = spans.get(key, (0, 4))
         position = {"early": .10, "middle": .50, "late": .85}.get(asset.get("source_position"))
-        if position is not None and duration:
-            proposed = min(max(0, duration - (last - first)), duration * position)
+        offset = asset.get("source_start_sec")
+        if offset is None and position is not None:
+            offset = duration * position
+        if offset is not None and duration:
+            proposed = min(max(0, duration - (last - first)), offset)
             start = max(start, proposed)
         end = min(start + last - first, duration) if duration else start + last - first
         if end <= start:
@@ -1021,13 +1048,31 @@ def plan_video_windows(storyboard, timeline, duration_for):
         if previous or spec.get("visual_type") in {"diagram", "callout_card"}:
             continue
         queries = [set(keywords(spec.get(field, ""))) for field in ("search_query", "fallback_video_query")]
+        first, last = spans.get(key, (0, 4))
+        window = last - first
+        prior_key = ordered_ids[beat_pos - 1] if beat_pos else None
+        prior = planned.get(prior_key, {})
+        if key in spans and prior_key in spans and prior.get("kind") == "video" and not prior.get("threejs_template"):
+            path = prior["path"]
+            start = prior["window_end"]
+            next_start = min((record["window_start"] for record in planned.values()
+                              if record.get("path") == path and record.get("window_start", -1) >= start
+                              and "window_start" in record), default=durations[path])
+            match_text = set(keywords(prior.get("match_text") or specs.get(prior_key, {}).get("search_query", "")))
+            same_source = storyboard.get(key, {}).get("path") == path
+            relevant = same_source or any(query and len(query & match_text) >= min(2, len(query)) for query in queries)
+            prior_covers_boundary = abs(prior["timeline_start"] + start - prior["window_start"] - first) < 1e-6
+            if relevant and prior_covers_boundary and abs(spans[prior_key][1] - first) < 1e-6 and start + window <= next_start:
+                planned[key] = dict(prior, window_start=start, window_end=start + window, timeline_start=first,
+                                    continues_previous_clip=True)
+                used_until[path] = max(used_until[path], start + window)
+                last_video_pos[path] = beat_pos
+                continue
         for source_id, asset in videos.items():
             path = asset["path"]
             prev_pos = last_video_pos.get(path)
             if video_counts.get(path, 0) >= 2 or (prev_pos is not None and beat_pos - prev_pos < 3):
                 continue
-            first, last = spans.get(key, (0, 4))
-            window = last - first
             if durations[path] <= 8 or used_until[path] + window > durations[path]:
                 continue
             match_text = set(keywords(asset.get("match_text", "") or specs.get(source_id, {}).get("search_query", "")))
@@ -1280,7 +1325,7 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
     has_cgi = threejs_enabled and any(beat.get("visual_mode") == "threejs"
                                      for beat in topic.get("discovery", {}).get("beats", ()))
     fps = FPS
-    director = scene_directory is not None
+    director = scene_directory is not None or bool(director_key)
     audit = []
     plan = spoken_plan(topic, beats)
     if caption_timeline is None:
@@ -1300,7 +1345,8 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
         credited.add(key)
         visual_credits.append({"shot": shot, **{key: record.get(key, False)
                                                 for key in ("credit", "source", "synthetic", "automatic")},
-                               **{key: record[key] for key in ("provider", "rights_status") if key in record}})
+                               **{key: record[key] for key in ("provider", "rights_status", "context_label")
+                                  if key in record}})
 
     failed_assets = set()
 
@@ -1396,12 +1442,17 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
         profile = topic.get("discovery", {}).get("visual_profile")
         edit_routes = {}
         if director and director_key:
+            print("Planning the edit with Gemini.", flush=True)
             narration = [{"text": text, "start": round(start, 2), "end": round(end, 2)}
                          for (_, text, _), (start, end) in zip(plan, timings)]
             edit_routes = visual_director.plan_edit(
                 ffmpeg, director_key, topic, narration, spans, storyboard, audit,
                 outro=outro, can_render_3d=has_cgi and ephemeral,
             )
+            if edit_routes:
+                print(f'{audit[-1]["model"]} planned {len(edit_routes)} visual beats.', flush=True)
+            else:
+                print("No Gemini edit decisions available. Using the existing visual selection.", flush=True)
         routes = {}
         specs = {}
         cues = {}
@@ -1414,8 +1465,10 @@ def encode(topic, beats, timings, seconds, wav_path, destination, poster=None, *
             spec = segment.get("threejs_spec") if has_cgi else None
             edit = edit_routes.get(key, {})
             route = edit.get("route")
-            if asset and "source_position" in edit:
-                storyboard[key] = asset = {**asset, "source_position": edit["source_position"]}
+            if asset:
+                storyboard[key] = asset = {
+                    **asset, **{field: edit[field] for field in ("source_position", "source_start_sec") if field in edit}
+                }
             if route is None:
                 route = (visual_director.decision(ffmpeg, director_key, segment, asset, audit)
                          if director else "pure_3d_scene")

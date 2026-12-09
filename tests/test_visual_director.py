@@ -4,6 +4,7 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
+from src.core.gemini_models import MODEL_POOLS
 from src.media.threejs_scenes import probe_images
 from src.pipeline import visual_director as director
 
@@ -29,20 +30,24 @@ class VisualDirectorTests(unittest.TestCase):
         }
         storyboard = {0: {"kind": "video", "path": "shrimp.mp4"}}
         model_reply = {"cuts": [
-            {"beat_id": 0, "route": "original_clean", "reason": "Shows the strike", "source_position": "middle"},
+            {"beat_id": 0, "route": "original_clean", "reason": "Shows the strike", "source_start_sec": 4.25},
             {"beat_id": 0, "route": "pure_3d_scene"},
             {"beat_id": 1, "route": "pure_3d_scene"},
             {"beat_id": 999, "route": "original_clean"},
         ]}
         audit = []
-        with patch.object(director, "thumbnail", return_value=Image.new("RGB", (16, 16))), \
+        with patch.object(director.footage, "video_duration", return_value=10), \
+                patch.object(director, "thumbnail", return_value=Image.new("RGB", (16, 16))), \
                 patch.object(director, "json_prompt", return_value=(model_reply, "flash-lite")) as prompt:
             cuts = director.plan_edit("ffmpeg", "test", {"title": "Shrimp strike"},
                                       [{"text": "Watch how the spring releases", "start": 3, "end": 6}],
                                       spans, storyboard, audit, outro=6, can_render_3d=True)
-        self.assertEqual(cuts, {0: {"route": "original_clean", "source_position": "middle"},
+        self.assertEqual(cuts, {0: {"route": "original_clean", "source_start_sec": 4.25},
                                 1: {"route": "pure_3d_scene"}})
+        self.assertEqual(prompt.call_args.args[0], "edit_plan")
+        self.assertEqual(MODEL_POOLS["edit_plan"][0], "gemini-3.1-flash-lite")
         self.assertIn("Watch how the spring releases", prompt.call_args.args[2])
+        self.assertIn('"sample_times": [1.0, 5.0, 8.5]', prompt.call_args.args[2])
         self.assertEqual(len(prompt.call_args.kwargs["parts"]), 2)
         self.assertEqual(audit[0]["reason"], "Shows the strike")
 

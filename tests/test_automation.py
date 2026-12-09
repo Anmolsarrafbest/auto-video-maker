@@ -80,7 +80,10 @@ class AutomationTests(unittest.TestCase):
             summary = root / "summary.json"
             history_path = root / "history.json"
             history_writer = shorts.record_published_history
-            topic = {"id": "discovered-test", "title": "A test story"}
+            topic = {"id": "discovered-test", "title": "A test story",
+                     "source": "https://example.org/source", "core_claim": "The test story has evidence."}
+            rejected_topic = {"id": "discovered-rejected", "title": "Rejected story",
+                              "editorial_flags": ["Missing source evidence."]}
 
             def fake_render(topic, provenance, seconds, job, **kwargs):
                 shorts.save_json(job / "metadata.json", {"topic_id": topic["id"], "title": topic["title"]})
@@ -90,8 +93,9 @@ class AutomationTests(unittest.TestCase):
 
             with (
                 patch.object(shorts, "new_output_batch", return_value=root),
-                patch.object(shorts, "discover_topic", return_value=topic),
-                patch.object(shorts, "render_job", side_effect=fake_render),
+                patch.object(shorts, "discover_topic", side_effect=[rejected_topic, topic]),
+                patch.object(shorts.visuals, "verify_claim_evidence", return_value=True),
+                patch.object(shorts, "render_job", side_effect=fake_render) as renderer,
                 patch.object(shorts, "discovery_avoid_titles", return_value=[]),
                 patch.object(shorts, "record_published_history",
                              side_effect=lambda job, **kw: history_writer(job, path=history_path, **kw)),
@@ -104,6 +108,8 @@ class AutomationTests(unittest.TestCase):
             ):
                 with self.assertRaisesRegex(ValueError, "YouTube 1/1, Instagram 0/1"):
                     shorts.run_discover_batch(shorts.cli(), [], lambda: {})
+                renderer.assert_called_once()
+                self.assertEqual(renderer.call_args.args[0]["id"], topic["id"])
                 job = next(root.glob("discovered-test-*"))
                 self.assertEqual(shorts.platform_receipt(job, "youtube")["platform_id"], "abcdefghijk")
                 self.assertEqual(shorts.platform_receipt(job, "instagram")["status"], "failed")
@@ -546,7 +552,7 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(seen_seconds, [None, None])
         self.assertEqual([call.args[2] for call in render_mock.call_args_list], [None, None])
 
-    def test_render_full_bleed_videos_and_alternating_ken_burns_photos_vs_inset_diagram(self):
+    def test_render_full_bleed_videos_and_uncropped_photos_vs_inset_diagram(self):
         topic = {
             "id": "visual-fullbleed", "title": "Blue light", "color": "#8DE8F7", "category": "Physics",
             "format": "story", "opening": "statement", "scene": "discovery",
@@ -573,11 +579,9 @@ class AutomationTests(unittest.TestCase):
             ))
         self.assertEqual([t["rendered_as"] for t in timeline], ["video", "image", "image", "diagram"])
         self.assertTrue(timeline[0]["full_bleed"])
-        self.assertTrue(timeline[1]["full_bleed"])
-        self.assertTrue(timeline[2]["full_bleed"])
+        self.assertEqual(timeline[1]["photo_framing"], "contain")
+        self.assertEqual(timeline[2]["photo_framing"], "contain")
         self.assertNotIn("full_bleed", timeline[3])
-        self.assertEqual(timeline[1]["ken_burns"], "zoom_in")
-        self.assertEqual(timeline[2]["ken_burns"], "zoom_out")
         # Full-bleed edges at frame left/right fill 1080x1920 without blurred/dark inset borders
         self.assertGreater(out[1].getpixel((5, 900))[0], 120)
         self.assertGreater(out[6].getpixel((5, 900))[2], 120)

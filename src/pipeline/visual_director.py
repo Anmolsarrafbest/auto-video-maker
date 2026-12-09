@@ -24,17 +24,21 @@ def jpeg_data(image):
     return base64.b64encode(output.getbuffer()).decode("ascii")
 
 
-def thumbnail(ffmpeg, asset):
+PREVIEW_POSITIONS = (.10, .50, .85)
+
+
+def thumbnail(ffmpeg, asset, *, duration=None):
     if asset["kind"] == "image":
         with Image.open(asset["path"]) as frame:
             return Image.open(BytesIO(base64.b64decode(jpeg_data(frame)))).copy()
     path = str(asset["path"])
-    try:
-        duration = footage.video_duration(ffmpeg, path)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        duration = 0.0
+    if duration is None:
+        try:
+            duration = footage.video_duration(ffmpeg, path)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            duration = 0.0
     if duration >= 1.2:
-        stamps = [round(duration * ratio, 3) for ratio in (.10, .50, .85)]
+        stamps = [round(duration * ratio, 3) for ratio in PREVIEW_POSITIONS]
         cmd = [ffmpeg, "-v", "error"]
         for stamp in stamps:
             cmd.extend(["-ss", str(stamp), "-i", path])
@@ -117,7 +121,8 @@ def decision(ffmpeg, key, beat, asset, audit):
             {"type": "text", "text": f'Narration: {beat.get("anchor_text", "")}\nSubject: {beat.get("search_query", "")}\n'
                                      f'Visual idea: {beat.get("threejs_spec", {}).get("effect", "footage")}'},
             {"type": "image", "data": jpeg_data(thumbnail(ffmpeg, asset)), "mime_type": "image/jpeg", "resolution": "low"},
-        ], "questions": {"route": {"type": "choice", "instructions": "Choose the best visual treatment.",
+        ], "questions": {"route": {"type": "choice", "instructions":
+                                   "Choose the best treatment. Reject video with baked-in banners, subtitles or watermarks.",
                                    "criteria": choices}}})
         selected = response.json().get("answers", {}).get("route", {}).get("choice") if response.ok else None
         audit.append({"beat_id": beat["beat_id"], "task": "visual_screen", "model": model,
@@ -129,10 +134,12 @@ def decision(ffmpeg, key, beat, asset, audit):
     return default
 
 
-def json_prompt(role, key, instruction, *, parts=()):
+def json_prompt(role, key, instruction, *, parts=(), schema=None):
     payload = {"contents": [{"parts": [{"text": instruction}, *parts]}]}
     if role != "patch_small":
         payload["generationConfig"] = {"responseMimeType": "application/json"}
+        if schema:
+            payload["generationConfig"]["responseSchema"] = schema
     result, model = call_model(role, key, payload)
     if not result.ok:
         raise ValueError(f"{role} returned HTTP {result.status_code}.")
@@ -149,7 +156,7 @@ def plan_edit(ffmpeg, key, topic, narration, spans, storyboard, audit, *, outro,
     candidates = []
     parts = []
     allowed = {}
-    video_beats = set()
+    video_durations = {}
     for beat_id, (beat, end) in spans.items():
         start = beat["start_time"]
         if start >= outro:
@@ -159,17 +166,23 @@ def plan_edit(ffmpeg, key, topic, narration, spans, storyboard, audit, *, outro,
         scene = beat.get("threejs_spec") if can_render_3d else None
         options = []
         asset_kind = None
+        duration = 0
         if asset:
+            if asset["kind"] == "video":
+                try:
+                    duration = footage.video_duration(ffmpeg, asset["path"])
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
             try:
-                preview = jpeg_data(thumbnail(ffmpeg, asset))
+                preview = jpeg_data(thumbnail(ffmpeg, asset, duration=duration))
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
             else:
                 asset_kind = asset["kind"]
                 if asset_kind == "video":
-                    video_beats.add(beat_id)
+                    video_durations[beat_id] = duration
                 parts.extend([
-                    {"text": f"Media preview for beat {beat_id}."},
+                    {"text": f"Media preview for beat {beat_id}, asset beat-{beat_id}."},
                     {"inlineData": {"mimeType": "image/jpeg", "data": preview}},
                 ])
                 options.extend(("original_clean", "reject"))
@@ -184,6 +197,10 @@ def plan_edit(ffmpeg, key, topic, narration, spans, storyboard, audit, *, outro,
             "beat_id": beat_id, "start": round(start, 2), "end": round(end, 2),
             "spoken_anchor": beat["anchor_text"], "visual_subject": beat.get("search_query"),
             "media_kind": asset_kind, "media_context": asset.get("context_label") if asset else None,
+            "asset_id": f"beat-{beat_id}" if asset_kind else None,
+            "source_duration": duration or None,
+            "sample_times": [round(duration * ratio, 3) for ratio in PREVIEW_POSITIONS]
+            if duration >= 1.2 else None,
             "scene": scene, "allowed_routes": options,
         })
     if not candidates:
@@ -197,26 +214,54 @@ def plan_edit(ffmpeg, key, topic, narration, spans, storyboard, audit, *, outro,
         "reviewable beat. Make the sequence work as a whole: set up the subject, show what happens, then "
         "pay off the explanation. Choose based on what the viewer can actually see in each preview. "
         "Use real footage for observable action and authentic archival media for historical evidence. "
+        "When a video preview has a baked-in banner, subtitles, large overlaid text or watermark, "
+        "set baked_in_text to true. Keep dates or labels that are part of an archival photo's evidence. "
         "Use a 3D demonstration when it makes a mechanism, motion or scale clearer. Avoid redundant cuts, "
         "generic CGI and repeating the narration as text. For a video, optionally return source_position as "
-        "early, middle or late, based on its left-to-right preview frames. If media is irrelevant and no better offered route "
-        "exists, choose reject. Keep the supplied cut times and use only the listed beat IDs and routes.\n"
+        "early, middle or late, or source_start_sec using seconds from the labeled asset. Choose a window "
+        "where the action happens within the cut, using the supplied preview sample times. If media is "
+        "irrelevant and no better offered route exists, choose reject and include a focused replacement_query "
+        "describing the missing action. Keep the narration-aligned cut times and use only listed IDs and routes.\n"
         + json.dumps(context)
     )
     try:
-        result, model = json_prompt("workhorse", key, instruction, parts=parts)
+        schema = {"type": "OBJECT", "required": ["cuts"], "properties": {
+            "cuts": {"type": "ARRAY", "items": {
+                "type": "OBJECT", "required": ["beat_id", "route", "reason"], "properties": {
+                    "beat_id": {"type": "INTEGER"},
+                    "route": {"type": "STRING", "enum": [*MODES, "reject"]},
+                    "reason": {"type": "STRING"},
+                    "baked_in_text": {"type": "BOOLEAN"},
+                    "source_position": {"type": "STRING", "enum": ["early", "middle", "late"]},
+                    "source_start_sec": {"type": "NUMBER"},
+                    "replacement_query": {"type": "STRING"},
+                },
+            }},
+        }}
+        result, model = json_prompt("edit_plan", key, instruction, parts=parts, schema=schema)
         cuts = {}
         for cut in result["cuts"]:
             beat_id = cut["beat_id"]
             route = cut["route"]
+            if type(beat_id) is int and beat_id in video_durations and cut.get("baked_in_text") is True:
+                route = "reject"
             if type(beat_id) is int and isinstance(route, str) and route in allowed.get(beat_id, ()):
                 position = cut.get("source_position")
                 choice = {"route": route}
-                if beat_id in video_beats and route in ("original_clean", "original_with_3d_overlay"):
-                    if position in ("early", "middle", "late"):
+                if beat_id in video_durations and route in ("original_clean", "original_with_3d_overlay"):
+                    offset = cut.get("source_start_sec")
+                    duration = video_durations[beat_id]
+                    if type(offset) in (int, float) and 0 <= offset < duration:
+                        choice["source_start_sec"] = offset
+                    elif position in ("early", "middle", "late"):
                         choice["source_position"] = position
                 cuts[beat_id] = choice
                 audit.append({"task": "edit_cut", "beat_id": beat_id, "model": model, **choice,
+                              "timeline_start": spans[beat_id][0]["start_time"],
+                              "timeline_end": min(spans[beat_id][1], outro),
+                              **({"baked_in_text": True} if cut.get("baked_in_text") is True else {}),
+                              **({"replacement_query": cut["replacement_query"][:120]}
+                                 if route == "reject" and isinstance(cut.get("replacement_query"), str) else {}),
                               "reason": str(cut.get("reason", ""))[:240]})
         return cuts
     except (KeyError, IndexError, TypeError, ValueError, requests.RequestException) as error:

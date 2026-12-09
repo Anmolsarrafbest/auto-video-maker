@@ -46,6 +46,10 @@ COMMONS_INFO = {"action": "query", "prop": "imageinfo", "format": "json", "forma
                 "iiprop": "url|mime|size|extmetadata",
                 "iiextmetadatafilter": "Artist|LicenseShortName|LicenseUrl|Restrictions|ImageDescription|DateTimeOriginal"}
 SHOT_ROLES = ("hook", "explanation", "payoff")
+BAKED_VIDEO_TEXT = re.compile(
+    r"\b(?:with (?:subtitles|captions|watermark)|(?:hardcoded|burned.in|baked.in) (?:text|titles?|subtitles|captions)"
+    r"|text overlay|lower.third template|title card)\b", re.I,
+)
 HUMAN_OFFTOPIC_TERMS = {
     "face", "faces", "portrait", "portraits", "eye", "eyes", "iris", "pupil",
     "person", "people", "woman", "women", "man", "men", "girl", "boy",
@@ -643,6 +647,10 @@ def ranked_matches(query, providers, *, strict=False, event_year="", media_type=
         for match in matches:
             if media_type and match["kind"] != media_type:
                 continue
+            if match["kind"] == "video" and BAKED_VIDEO_TEXT.search(
+                f'{match["title"]} {match.get("keywords", "")}'
+            ):
+                continue
             if is_off_topic(match, subject_keywords, title=title, category=category):
                 continue
             words = set(keywords(match["title"] + " " + match.get("keywords", "")))
@@ -824,7 +832,7 @@ def select_relevant_candidates(topic, beats_by_id, candidate_pools, *, requests_
         "Pick index 0, 1, or 2 ONLY if that candidate genuinely depicts the subject or action of the beat "
         "(prefer video for stock_video beats when equally relevant). "
         "Return -1 if none of the candidates clearly match the beat, if they depict the wrong species/object/era, "
-        "or if they look like unrelated text scans/diagrams. "
+        "or if they look like unrelated text scans/diagrams or video with baked-in banners or subtitles. "
         "Return JSON mapping every supplied beat_id to its choice (-1, 0, 1, or 2).\n" + json.dumps(context)
     )
     payload = {

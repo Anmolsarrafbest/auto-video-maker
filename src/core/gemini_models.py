@@ -22,6 +22,7 @@ MODEL_POOLS = {
     "embed": (EMBEDDING, EMBEDDING_FALLBACK),
     "decide": (DECISION,),
     "workhorse": (FLASH_LITE_ALTERNATE, FLASH_LITE, FLASH_25_LITE),
+    "edit_plan": (FLASH_LITE, FLASH_LITE_ALTERNATE),
     "discovery_lite": DISCOVERY_LITE_MODELS,
     "script_default": (FLASH_LITE_ALTERNATE, FLASH_LITE),
     "script_narration": (HYDROGEN, FLASH_38, FLASH_36, FLASH_LITE_ALTERNATE, FLASH_LITE),

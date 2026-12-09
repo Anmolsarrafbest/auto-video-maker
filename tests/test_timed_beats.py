@@ -23,6 +23,21 @@ def visual_beat(index, anchor, query="blue light", kind="stock_video"):
 
 
 class TimedBeatsTests(unittest.TestCase):
+    def test_relevant_clip_continues_without_looping_or_covering_an_unrelated_beat(self):
+        timeline = [
+            dict(visual_beat(0, "Glacier moves"), search_query="glacier ice", start_time=0, end_time=3),
+            dict(visual_beat(1, "Glacier shifts"), search_query="glacier ice", start_time=3, end_time=6),
+            dict(visual_beat(2, "Glacier retreats"), search_query="glacier ice", start_time=6, end_time=9),
+            dict(visual_beat(3, "Ants crawl"), search_query="weaver ants", start_time=9, end_time=12),
+        ]
+        planned = plan_video_windows(
+            {0: {"kind": "video", "path": "glacier.mp4", "match_text": "glacier ice"}}, timeline, lambda _: 8,
+        )
+        self.assertEqual((planned[1]["window_start"], planned[1]["window_end"]), (3, 6))
+        self.assertTrue(planned[1]["continues_previous_clip"])
+        self.assertNotIn(2, planned)
+        self.assertNotIn(3, planned)
+
     def test_reviewed_evidence_reveals_on_narration_and_clears_before_archive(self):
         topic = next(item for item in json.loads((DATA_DIR / "topics.json").read_text(encoding="utf-8"))
                      if item["id"] == "wright-first-flight")
@@ -39,7 +54,9 @@ class TimedBeatsTests(unittest.TestCase):
                  "discovery": {"beats": []}, "discovery_style": "field-notes", "labels": ["Light", "Bends"]}
         timeline = [dict(visual_beat(0, "Watch light"), part=i, start_time=i * 2, end_time=(i + 1) * 2)
                     for i in range(2)]
-        assets = plan_video_windows({0: {"kind": "video", "path": "test.mp4"}}, timeline, lambda _: 8)
+        assets = plan_video_windows(
+            {0: {"kind": "video", "path": "test.mp4", "source_start_sec": 2}}, timeline, lambda _: 8,
+        )
         stream = Mock()
         stream.frame_at.return_value = Image.new("RGB", (1080, 1920))
         played = []
@@ -50,7 +67,7 @@ class TimedBeatsTests(unittest.TestCase):
                                 archive_counts=played):
                 self.assertEqual(frame.size, (1080, 1920))
         self.assertEqual([call.args[0] for call in stream.frame_at.call_args_list], [i / 2 for i in range(8)])
-        self.assertEqual([segment["source_start_time"] for segment in timeline], [0, 2])
+        self.assertEqual([segment["source_start_time"] for segment in timeline], [2, 4])
         self.assertEqual(played, [i / 2 for i in range(8)])
     def test_estimated_repeated_anchors_and_bounded_segments(self):
         text = "Blue light bends. Blue light scatters."
@@ -283,7 +300,7 @@ class TimedBeatsTests(unittest.TestCase):
             images = list(frames(topic, beats, timings, 6, visual_timeline=timeline,
                                  storyboard={0: photo}, load_visual=lambda _: photo))
         self.assertEqual([item["rendered_as"] for item in timeline], ["image", "callout_card", "callout_card"])
-        self.assertTrue(timeline[0]["full_bleed"])
+        self.assertEqual(timeline[0]["photo_framing"], "contain")
         self.assertNotEqual(images[1].tobytes(), images[5].tobytes())
         self.assertNotEqual(images[0].getpixel((900, 1)), images[-1].getpixel((900, 1)))
 

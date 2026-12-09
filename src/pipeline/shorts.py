@@ -35,7 +35,7 @@ from google.auth.exceptions import RefreshError
 
 from src.analytics import analytics_engine, analytics_store
 from src.core import gemini_models, notify, rate_limiter
-from src.core.local_secrets import secret
+from src.core.local_secrets import flag, secret
 from src.media import archives, footage, remotion_overlays, threejs_scenes, visuals
 from src.media.hindi_captions import build_word_timeline
 from src.media.render import OUTRO_SECONDS, encode, narration, spoken_plan
@@ -67,6 +67,12 @@ TOPIC_TAGS = {
     "History": ("history", "historical stories", "#History"),
 }
 EXCLUDED_TOPICS = re.compile(r"\b(politics|political|elections?|religion|religious|worship|campaign rally)\b", re.I)
+EARTH_SCIENCE_TOPICS = re.compile(
+    r"\b(?:earth[\s-]+sciences?|geology|geoscience|meteorology|weather|climatology|"
+    r"climate change|oceanography|glaciers?|volcano(?:es)?|earthquakes?|plate tectonics|"
+    r"hurricanes?|typhoons?|tornado(?:es)?|storm surges?)\b",
+    re.I,
+)
 BANNED_OPENERS = re.compile(
     r"^\s*(?:did you know|in this video|have you ever wondered|have you ever|today we(?:'re| are)?)\b",
     re.I,
@@ -988,10 +994,12 @@ def pick_discovery_topic(key, target, trends, previous_titles, subject_area, ana
                         for value in (topic, angle, query, category)) or not 2 <= len(query.split()) <= 6
                     or len(category.strip()) > 32 or not category.strip().isprintable()
                     or EXCLUDED_TOPICS.search(f"{topic} {angle} {query} {category}")
+                    or EARTH_SCIENCE_TOPICS.search(f"{topic} {angle} {query} {category}")
                     or find_topic_repeat(topic, [*previous_titles, *context["avoid_list"]])):
                 raise ValueError("The topic picker returned an excluded, repeated or invalid idea.")
             source = research.find_source(
                 query, subject=topic, angle=angle, accept_title=lambda title: bool(title) and not EXCLUDED_TOPICS.search(title)
+                and not EARTH_SCIENCE_TOPICS.search(title)
                 and not find_topic_repeat(title, previous_titles),
             )
             if len(source["text"].split()) < research.MIN_SOURCE_WORDS:
@@ -1043,7 +1051,9 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         "topic": pitch["topic"], "angle": pitch["angle"], "trend": matched_trend,
         "source_text": source["text"],
     }, low=low, high=high, loop_instruction="Let the last line flow back into the hook." if loop else "")
-    narration_role = "script" if hq_script else "script_narration"
+    narration_role = (
+        "script" if hq_script else "script_default" if flag("DISCOVERY_PREFER_FLASH_LITE") else "script_narration"
+    )
     script = request_discovery_json(narration_role, key, script_prompt, script_schema, requests_sent,
                                     stage="script", temperature=.7)
     model_output = script["response"].copy()
@@ -1088,6 +1098,8 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         raise DiscoveryPlanError("Gemini returned an unsupported category or title.")
     if any(EXCLUDED_TOPICS.search(result[name]) for name in fields):
         raise DiscoveryPlanError("Gemini returned content outside the editorial scope.")
+    if EARTH_SCIENCE_TOPICS.search(f"{result['title']} {result['category']}"):
+        raise DiscoveryPlanError("Gemini returned an Earth Science topic.")
     slug = re.sub(r"[^a-z0-9]+", "-", result["title"].lower()).strip("-")
     core_claim = model_output["core_claim"].strip()
     excerpt = model_output["evidence_excerpt"]
@@ -1400,8 +1412,10 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             visuals.cache_storyboard(aligned_topic, director_key=director_key)
             return visuals.selected_storyboard(aligned_topic)
 
-        render_options = {"scene_directory": job.parent / "scenes", "director_key": director_key,
-                          "source_visuals": source_after_alignment if director_key else None} if threejs_mode else {}
+        render_options = {"director_key": director_key} if director_key else {}
+        if threejs_mode:
+            render_options.update(scene_directory=job.parent / "scenes",
+                                  source_visuals=source_after_alignment if director_key else None)
         rendered = encode(
             topic, beats, timings, seconds, wav, scratch / "short.mp4", scratch / "preview.png",
             archive_path=archive_path, use_clip="clip_source" in direction, visual=visual,
@@ -1450,7 +1464,10 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             metadata["description"] = f'{body}\n\n{clip["credit"]} {clip["source"]}{separator}{tags}'
         if visual_credits:
             body, separator, tags = metadata["description"].rpartition("\n\n")
-            credits = list(dict.fromkeys(f'{item["credit"]} {item["source"]}' for item in visual_credits))
+            credits = list(dict.fromkeys(
+                ("Illustrative stock footage. " if item.get("context_label") == "ILLUSTRATIVE STOCK" else "")
+                + f'{item["credit"]} {item["source"]}' for item in visual_credits
+            ))
             metadata["description"] = f'{body}\n\n' + "\n".join(f"Visual: {line}" for line in credits) + separator + tags
         synthetic = any(item["synthetic"] for item in visual_credits)
         claim = topic.get("core_claim") or ""
@@ -1828,7 +1845,7 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
     batch = new_output_batch()
     summary_file = args.summary_file or batch / "run_summary.json"
     subject_areas = ("history of an invention or documented historical event", "animal behavior",
-                     "Earth science or weather", "art or design history", "everyday physics or engineering")
+                     "art or design history", "everyday physics or engineering")
     request_log = []
     items = []
     completed_renders = 0
@@ -1894,6 +1911,20 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
                     rejected.insert(0, topic)
                     print(f'Skipping repeated pitch "{topic["title"]}" (attempt {attempt + 1}/3).', flush=True)
                     continue
+                if args.platform != "draft":
+                    issues = topic.get("editorial_flags") or []
+                    if not issues and not visuals.verify_claim_evidence(
+                        topic["source"], topic["core_claim"], topic.get("evidence_excerpt")
+                    ):
+                        issues = ["The core claim could not be verified against its cited source."]
+                    if issues:
+                        rejected.insert(0, topic)
+                        reason = " ".join(issues)
+                        if attempt == 2:
+                            raise DiscoveryPlanError(reason)
+                        print(f"{reason} Trying another pitch before rendering (attempt {attempt + 1}/3).",
+                              flush=True)
+                        continue
                 style = styles[(index - 1) % len(styles)]
                 topic = discovery_treatment(topic, style)
                 if mode:
@@ -1909,8 +1940,7 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
                     render_job(topic, "Gemini topic discovery", seconds, job, loop=args.loop,
                                verify_evidence=not args.offline, discovery_requests=attempts, discovery_failure_dir=batch,
                                require_visual_coverage=not (args.offline or args.no_auto_visuals), **render_options,
-                               **({"threejs_mode": mode, "online_director": not (args.offline or args.no_auto_visuals)}
-                                  if mode else {}))
+                               threejs_mode=mode, online_director=not (args.offline or args.no_auto_visuals))
                 except (ManagedNarrationDurationError, DiscoveryVisualCoverageError) as error:
                     if mode and not any(job.parent.iterdir()):
                         job.parent.rmdir()
@@ -1953,6 +1983,7 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
                 elif args.platform != "draft":
                     entry["qa_skipped"] = True
                     entry["error"] = "; ".join(gate["errors"])
+                    print(f"QA gate skipped {job.name}: {entry['error']}", file=sys.stderr)
             elif args.platform != "draft":
                 if not gate["passed"]:
                     entry["qa_skipped"] = True

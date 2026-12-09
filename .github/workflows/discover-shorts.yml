@@ -23,7 +23,7 @@ on:
         default: ''
         type: string
       hq_script:
-        description: Prefer Gemini 4 Hydrogen over Gemini 3 Flash Preview for narration
+        description: Prefer Gemini 4 Hydrogen over Flash Lite for narration
         required: false
         default: false
         type: boolean
@@ -180,7 +180,8 @@ jobs:
           PERFORMANCE_STATE_TOKEN: ${{ secrets.PERFORMANCE_STATE_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
           CAN_PUBLIC_PUBLISH: ${{ github.event.repository.private || vars.SPARK_PUBLIC_PUBLISH_ENABLED == 'true' }}
-          ENABLE_EDITORIAL_GATE: ${{ secrets.ENABLE_EDITORIAL_GATE || vars.ENABLE_EDITORIAL_GATE || 'true' }}
+          ENABLE_EDITORIAL_GATE: ${{ vars.ENABLE_EDITORIAL_GATE || 'false' }}
+          DISCOVERY_PREFER_FLASH_LITE: 'true'
         run: |
           if [ "$EVENT_NAME" = "schedule" ]; then
             COUNT=1
