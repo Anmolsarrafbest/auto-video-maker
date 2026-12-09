@@ -74,6 +74,24 @@ class AutomationTests(unittest.TestCase):
                                           {"account_id": "1", "review": {}}, "2026-12-03")
         self.assertEqual(request.call_args.kwargs["data"]["thumb_offset"], "1000")
 
+    def test_instagram_caption_leads_with_topic_and_uses_only_instagram_tags(self):
+        meta = {
+            "title": "How Aryabhata reached orbit #Shorts #Space",
+            "description": "India built the spacecraft. #Viral\n\nSource: https://example.org/page#history\n#YouTubeTag",
+            "discovery": {"trend": "Football Finals", "instagram_tags": [
+                "#Aryabhata", "#aryabhata", "#Viral", "#ISRO", "#SpaceHistory",
+                "#IndianSpaceHistory", "#Satellites", "#SpaceMissions",
+            ]},
+            "suggested_platform_copy": {"approved": True, "instagram_hook": "Why a Soviet rocket?"},
+        }
+        with patch.object(shorts, "read_json", return_value=meta):
+            caption = instagram_publish.caption(Path("fixture"))
+        self.assertTrue(caption.startswith("How Aryabhata reached orbit\n\nWhy a Soviet rocket?"))
+        self.assertIn("Source: https://example.org/page#history", caption)
+        self.assertEqual(caption.splitlines()[-1], "#Aryabhata #ISRO #SpaceHistory #IndianSpaceHistory #Satellites")
+        for tag in ("#FootballFinals", "#Viral", "#YouTubeTag", "#Shorts"):
+            self.assertNotIn(tag, caption)
+
     def test_partial_discovery_persists_youtube_and_retries_instagram_only(self):
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
             root = Path(folder)

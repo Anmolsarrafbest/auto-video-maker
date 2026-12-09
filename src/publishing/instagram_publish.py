@@ -20,6 +20,9 @@ from src.publishing import queue_publish
 CONFIG = SECRETS_DIR / "instagram.json"
 GRAPH = "https://graph.facebook.com/v27.0"
 UPLOAD = "https://rupload.facebook.com/ig-api-upload/v27.0"
+CAPTION_HASHTAG = re.compile(r"(?<!\S)#[\w]+")
+GENERIC_HASHTAGS = {"#shorts", "#reels", "#instareels", "#viral", "#trending", "#fyp",
+                    "#foryou", "#explore", "#explorepage"}
 
 
 def request(session, method, url, **kwargs):
@@ -55,25 +58,20 @@ def account(session, account_id):
 
 def caption(job):
     meta = shorts.read_json(job / "metadata.json")
-    description = meta["description"]
-    lines = description.splitlines()
-    tags = []
-    if lines and lines[-1].startswith("#"):
-        tags = lines.pop().split()
-    discovery = meta.get("discovery", {})
-    matched = discovery.get("trend", "")
-    trend_tag = "#" + re.sub(r"[^\w]", "", matched.title()) if matched else ""
-    candidates = [trend_tag, *discovery.get("instagram_tags", ()), *tags]
+    title = " ".join(CAPTION_HASHTAG.sub("", meta["title"]).split())
+    lines = [CAPTION_HASHTAG.sub("", line).strip() for line in meta["description"].splitlines()]
+    discovery = meta.get("discovery") or {}
+    candidates = meta.get("instagram_tags", discovery.get("instagram_tags", ()))
     selected = {}
-    for tag in candidates:
-        if re.fullmatch(r"#[\w]{2,45}", tag) and tag.casefold() != "#shorts":
+    for tag in candidates or ():
+        if isinstance(tag, str) and re.fullmatch(r"#[\w]{2,45}", tag) and tag.casefold() not in GENERIC_HASHTAGS:
             selected.setdefault(tag.casefold(), tag)
     suffix = " ".join(list(selected.values())[:5])
     copy = meta.get("suggested_platform_copy") or {}
-    headline = copy["instagram_hook"] if copy.get("approved") and copy.get("instagram_hook") else meta["title"]
-    result = headline + "\n\n" + "\n".join(lines).rstrip()
-    if suffix:
-        result += "\n\n" + suffix
+    hook = CAPTION_HASHTAG.sub("", copy.get("instagram_hook") or "").strip() if copy.get("approved") else ""
+    description = "\n".join(lines).strip()
+    result = "\n\n".join(part for part in (title, hook if hook.casefold() != title.casefold() else "",
+                                            description, suffix) if part)
     if len(result) > 2200:
         raise ValueError("Shorten the draft's description to fit the Instagram caption.")
     return result
