@@ -122,6 +122,17 @@ class SourcingTests(unittest.TestCase):
             self.assertFalse(visuals.verify_claim_evidence("https://example.org/history", excerpt, excerpt))
             self.assertEqual(get.call_count, 2)
 
+    def test_discovery_can_verify_claims_in_the_same_encyclopedia_extract(self):
+        excerpt = "The capsule splashed down on the twenty fourth of July."
+        with patch.object(research, "_wiki_query", return_value=[{"extract": excerpt}]) as query:
+            self.assertTrue(visuals.verify_claim_evidence("https://en.wikipedia.org/wiki/Apollo_11", excerpt, excerpt))
+            self.assertFalse(visuals.verify_claim_evidence("https://en.wikipedia.org/wiki/Apollo_11",
+                                                          "The capsule did not splash down.", excerpt))
+            self.assertFalse(visuals.verify_claim_evidence("https://en.wikipedia.org/wiki/Special:Random",
+                                                          excerpt, excerpt))
+        self.assertEqual(query.call_count, 2)
+        self.assertEqual(query.call_args.kwargs["titles"], "Apollo_11")
+
     def test_piper_synthesizes_once_and_keeps_natural_runtime(self):
         topic = {"format": "story"}
         voice = Mock()

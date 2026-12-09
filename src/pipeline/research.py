@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
@@ -49,6 +49,20 @@ def _verified_wiki_page(url):
             return response.status_code == 200
     except (requests.RequestException, TypeError, ValueError):
         return False
+
+
+def encyclopedia_evidence_text(reference):
+    """Retrieve the same article extract used by topic discovery."""
+    if reference.netloc != "en.wikipedia.org" or not reference.path.startswith("/wiki/"):
+        return ""
+    title = unquote(reference.path.removeprefix("/wiki/"))
+    if not title or ":" in title or reference.query:
+        return ""
+    try:
+        pages = _wiki_query(titles=title, prop="extracts", explaintext=1)
+        return pages[0].get("extract", "") if pages else ""
+    except (requests.RequestException, ValueError):
+        return ""
 
 
 def find_source(query, *, accept_title, subject="", angle=""):

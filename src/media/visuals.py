@@ -109,12 +109,22 @@ def fetch_evidence_text(source):
 
 
 def verify_claim_evidence(source, claim, excerpt):
-    """Verify a quoted claim against an approved primary source."""
+    """Verify a quoted claim against the cited primary page or encyclopedia extract."""
     if not (isinstance(claim, str) and isinstance(excerpt, str)
             and 12 <= len(claim) <= 350 and 30 <= len(excerpt) <= 700):
         return False
+    try:
+        reference = validate_reference(source)
+    except (TypeError, ValueError):
+        return False
+    if reference.netloc == "en.wikipedia.org":
+        from src.pipeline.research import encyclopedia_evidence_text
+
+        source_text = encyclopedia_evidence_text(reference)
+    else:
+        source_text = fetch_evidence_text(source)
     normalize = lambda value: " ".join(re.findall(r"[\w]+", value.casefold()))
-    page = normalize(fetch_evidence_text(source))
+    page = normalize(source_text)
     passage = normalize(excerpt)
     normalized_claim = normalize(claim)
     # Direct quotation preserves word order, negation, and numerical qualifiers.
