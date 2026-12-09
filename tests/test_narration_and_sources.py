@@ -41,8 +41,10 @@ class SourcingTests(unittest.TestCase):
                  "explanation": "They watched the dance in nineteen seventy-three.",
                  "core_claim": "A merely curious bee goes first.", "evidence_excerpt": "A merely curious bee goes first."}
         self.assertEqual(script_violations(draft, source, 1, 30, shorts.BANNED_OPENERS), [])
+        self.assertTrue(script_violations(draft, source, 100, 125, shorts.BANNED_OPENERS))
+        self.assertEqual(script_violations(draft, source, 100, 125, shorts.BANNED_OPENERS, enforce_length=False), [])
         checked = script_violations({**draft, "explanation": "One brilliant bee moved three meters in 1974."},
-                                    source, 1, 30, shorts.BANNED_OPENERS)
+                                    source, 100, 125, shorts.BANNED_OPENERS, enforce_length=False)
         self.assertTrue(any("banned wording" in issue for issue in checked))
         self.assertTrue(any("3, 1974" in issue for issue in checked))
     def test_source_gate_retries_the_picker_without_reusing_the_weak_topic(self):

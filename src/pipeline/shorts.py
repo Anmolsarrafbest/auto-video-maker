@@ -1018,7 +1018,7 @@ def pick_discovery_topic(key, target, trends, previous_titles, subject_area, ana
 
 def discover_topic(seconds, trends, previous_titles, *, subject_area=None, requests_sent=None,
                    hq_script=False, loop=False, enable_remotion=False, use_threejs=False, analytics_guidance=None,
-                   managed=False, failure_dir=None):
+                   managed=False, failure_dir=None, unattended=False):
     key = secret("GEMINI_FREE_API_KEY").strip()
     if not key:
         raise ValueError("Set GEMINI_FREE_API_KEY to discover new topics.")
@@ -1077,6 +1077,10 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
         if all(isinstance(replacement.get(name), str) and replacement[name].strip() for name in revision_fields):
             model_output.update({name: replacement[name] for name in revision_fields})
             editorial_flags = script_violations(model_output, source["text"], accepted_low, accepted_high, BANNED_OPENERS)
+    if unattended and editorial_flags:
+        # Measured playback determines runtime for unattended runs. The word target guides writing.
+        editorial_flags = script_violations(model_output, source["text"], accepted_low, accepted_high, BANNED_OPENERS,
+                                           enforce_length=False)
     result = {name: model_output[name].strip() for name in fields}
     result["category"] = pitch["category"].strip()
     narration_lines = [result["hook"], result["explanation"]]
@@ -1356,8 +1360,11 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             seconds = math.ceil(narration_end + OUTRO_SECONDS)
         if topic.get("discovery"):
             seconds = min(MAX_DURATION_SEC, max(MIN_DURATION_SEC, seconds))
-        if threejs_mode and not 45 <= seconds <= 60 and not topic.get("editorial_flags"):
-            raise ManagedNarrationDurationError(f"Measured narration yields a {seconds:g}s draft. Managed Shorts require 45–60 seconds.")
+        minimum_managed_seconds = 30 if topic.get("unattended") else 45
+        if threejs_mode and not minimum_managed_seconds <= seconds <= 60 and not topic.get("editorial_flags"):
+            raise ManagedNarrationDurationError(
+                f"Measured narration yields a {seconds:g}s draft. Managed Shorts require {minimum_managed_seconds}–60 seconds."
+            )
         alignment_options = {}
         if discovery_requests is not None and topic.get("discovery", {}).get("max_beat_seconds") and beats == topic["beats"]:
             print("Aligning captions to narration.", flush=True)
@@ -1885,6 +1892,7 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
         }
         try:
             rejected = []
+            unattended = args.platform != "draft" and not flag("ENABLE_EDITORIAL_GATE", True)
             if mode:
                 from src.pipeline.visual_director import duplicate_topic
 
@@ -1896,7 +1904,7 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
                         seconds, current_trends(), rejected + titles,
                         subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
                         requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **render_options,
-                        managed=bool(mode), failure_dir=batch,
+                        managed=bool(mode), failure_dir=batch, unattended=unattended,
                         analytics_guidance=analytics_engine.get_generation_guidance(
                             index, platform="instagram" if args.platform == "instagram" else "youtube"),
                     )
@@ -1927,6 +1935,8 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
                         continue
                 style = styles[(index - 1) % len(styles)]
                 topic = discovery_treatment(topic, style)
+                if unattended:
+                    topic["unattended"] = True
                 if mode:
                     topic["director_audit"] = audit
                     run_id, job = publish_lock.new_run()

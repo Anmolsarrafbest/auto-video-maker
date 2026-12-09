@@ -26,13 +26,13 @@ def spoken_word_count(text):
     return len(re.findall(r"\w+(?:['’]\w+)*", text))
 
 
-def script_violations(draft, source_text, accepted_low, accepted_high, banned_openers):
+def script_violations(draft, source_text, accepted_low, accepted_high, banned_openers, *, enforce_length=True):
     hook = normalize_text(draft["hook"])
     explanation = normalize_text(draft["explanation"])
     spoken = f"{hook} {explanation}"
     count = spoken_word_count(spoken)
     problems = []
-    if not accepted_low <= count <= accepted_high:
+    if enforce_length and not accepted_low <= count <= accepted_high:
         problems.append(f"Narration has {count} words (expected {accepted_low}–{accepted_high}).")
     if banned_openers.search(hook) or "?" in hook or not 1 <= spoken_word_count(hook) <= 15:
         problems.append("Use a declarative hook of at most 15 words with an original opening.")
@@ -40,7 +40,7 @@ def script_violations(draft, source_text, accepted_low, accepted_high, banned_op
         problems.append("Narration contains banned wording.")
     sentences = [sentence for line in (hook, explanation)
                  for sentence in re.split(r'(?<=[.!?])[\"\']?\s+', line) if sentence]
-    if any(spoken_word_count(sentence) > 15 for sentence in sentences):
+    if enforce_length and any(spoken_word_count(sentence) > 15 for sentence in sentences):
         problems.append("Every sentence must have at most 15 spoken words.")
     excerpt = normalize_text(draft["evidence_excerpt"])
     if not excerpt or len(excerpt) > 700 or excerpt not in normalize_text(source_text):
