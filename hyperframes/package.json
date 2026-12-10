@@ -1,0 +1,10 @@
+{
+  "name": "auto-video-maker-hyperframes",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "gsap": "^3.15.1",
+    "hyperframes": "^0.10.30"
+  }
+}

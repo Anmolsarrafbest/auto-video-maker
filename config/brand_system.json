@@ -1,0 +1,31 @@
+{
+  "brand_name": "Historical & Curiosity Chronicles",
+  "default_aspect": "9:16",
+  "supported_aspects": ["9:16", "16:9"],
+  "palette": {
+    "background": "#181410",
+    "surface": "#251E17",
+    "parchment": "#F2E6D0",
+    "sand": "#D6BE93",
+    "accent": "#E09A42",
+    "secondary_accent": "#5CA8C9",
+    "ink": "#1A1510"
+  },
+  "typography": {
+    "heading_font": "'Georgia', 'Times New Roman', serif",
+    "body_font": "'Inter', 'Segoe UI', sans-serif",
+    "caption_font": "Arial"
+  },
+  "motion_rules": {
+    "prevent_static_slideshow": true,
+    "min_frame_diff": 1.5,
+    "camera_drift": true,
+    "svg_draw_on": true,
+    "parallax_layers": true
+  },
+  "sound_profile": {
+    "voice": "kokoro",
+    "target_lufs": -14.0,
+    "music_theme": "felt piano"
+  }
+}

@@ -12,6 +12,7 @@ voices/
 assets-cache/
 voiceovers/
 node_modules/
+hyperframes/node_modules/
 remotion/.cache/
 threejs/dist/
 qa_frames/

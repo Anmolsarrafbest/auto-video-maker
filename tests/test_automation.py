@@ -260,7 +260,7 @@ class AutomationTests(unittest.TestCase):
 
         ok_resp = Mock()
         ok_resp.raise_for_status = Mock()
-        with patch.object(notify.requests, "post", return_value=ok_resp) as post:
+        with patch.object(notify, "secret", return_value=""), patch.object(notify.requests, "post", return_value=ok_resp) as post:
             sent = notify.send_notifications(msg, discord_url="https://discord.example/hook", telegram_token="bot1", telegram_chat_id="99")
         self.assertEqual(sent, ["discord", "telegram"])
         self.assertEqual(post.call_count, 2)
