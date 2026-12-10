@@ -741,5 +741,34 @@
     "yt_published_at": "2026-12-09T17:49:26.195516+00:00",
     "category": "History and Fashion",
     "published_at": "2026-12-09T17:49:26.195516+00:00"
+  },
+  {
+    "date": "2026-12-11",
+    "title": "Making Solar Cells #shorts #Technology #Silicon",
+    "topic_id": "discovered-making-solar-cells",
+    "youtube_url": "https://youtu.be/L9bW_BZALcE",
+    "instagram_url": "https://www.instagram.com/reel/Dgx4L2Xole5/",
+    "qa_warnings": [],
+    "performance_id": "ee264bce8663402a861364f459f3ce4d",
+    "core_claim": "In November 2025, researchers reported a certified power conversion efficiency of 27.81% and a fill factor of 87.55% for a hybrid interdigitated back-contact (HIBC) crystalline silicon solar cell.",
+    "subject_keywords": [
+      "silicon",
+      "solar",
+      "energy"
+    ],
+    "video_id": "L9bW_BZALcE",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technology",
+      "#silicon",
+      "#solar",
+      "#energy"
+    ],
+    "yt_published_at": "2026-12-10T19:12:26.559197+00:00",
+    "category": "Technology",
+    "published_at": "2026-12-10T19:12:26.559197+00:00",
+    "ig_media_id": "18101718062446526",
+    "ig_published_at": "2026-12-10T19:13:53.698246+00:00",
+    "instagram_hashtags": []
   }
 ]
