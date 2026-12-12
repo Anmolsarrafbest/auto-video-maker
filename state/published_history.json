@@ -770,5 +770,33 @@
     "ig_media_id": "18101718062446526",
     "ig_published_at": "2026-12-10T19:13:53.698246+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-13",
+    "title": "Why Objects Float: The Science of Buoyancy #shorts #Physics #ScienceShorts",
+    "topic_id": "discovered-why-objects-float",
+    "youtube_url": "https://youtu.be/csr2G5aZvEc",
+    "instagram_url": "",
+    "qa_warnings": [
+      "Exported runtime 32s differs from the 52s target by more than 25%."
+    ],
+    "performance_id": "c3cb7e7f54044975a3a602ead0053b3b",
+    "core_claim": "Archimedes' principle is named after Archimedes of Syracuse, who first discovered this law in 212 BC.",
+    "narration_sha256": "527f6b43e8803272cb7fce8cd190b149f69cf1d0e1464de86bba82b9894e33a9",
+    "subject_keywords": [
+      "wood",
+      "water",
+      "density"
+    ],
+    "video_id": "csr2G5aZvEc",
+    "youtube_hashtags": [
+      "#shorts",
+      "#physics",
+      "#scienceshorts",
+      "#science"
+    ],
+    "yt_published_at": "2026-12-12T19:06:28.711603+00:00",
+    "category": "Physics",
+    "published_at": "2026-12-12T19:06:28.711603+00:00"
   }
 ]
