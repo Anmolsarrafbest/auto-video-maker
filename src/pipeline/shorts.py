@@ -1,6 +1,7 @@
 """Generate local Shorts drafts and optionally upload them to one YouTube channel."""
 
 import argparse
+import hashlib
 import sqlite3
 from collections import Counter
 from datetime import datetime
@@ -614,6 +615,11 @@ def trim_narration_to_limits(hook, explanation, beats=None, *, max_words=DISCOVE
 TOPIC_FILLER = {"the", "of", "how", "why", "what", "invention", "invented", "first", "story", "explained"}
 
 
+def narration_fingerprint(lines):
+    words = anchor_tokens(" ".join(lines or []))
+    return hashlib.sha256(" ".join(words).encode("utf-8")).hexdigest() if words else ""
+
+
 def topic_fingerprint(topic):
     if isinstance(topic, str):
         topic = {"title": topic}
@@ -623,13 +629,16 @@ def topic_fingerprint(topic):
     return {"title": title, "subject": set(visuals.keywords(title)) - TOPIC_FILLER,
             "entities": set(visuals.keywords(" ".join(topic.get("subject_keywords")
                                                      or discovery.get("subject_keywords") or []))),
-            "claim": set(visuals.keywords(claim)) - TOPIC_FILLER}
+            "claim": set(visuals.keywords(claim)) - TOPIC_FILLER,
+            "narration": topic.get("narration_sha256") or narration_fingerprint(topic.get("narration"))}
 
 
 def find_topic_repeat(topic, previous):
     current = topic_fingerprint(topic)
     for item in previous:
         old = topic_fingerprint(item)
+        if current["narration"] and current["narration"] == old["narration"]:
+            return old["title"]
         common = current["subject"] & old["subject"]
         if cleaned(current["title"]) == cleaned(old["title"]):
             return old["title"]
@@ -651,7 +660,9 @@ class DiscoveryVisualCoverageError(ValueError):
 
 
 class RepeatedDiscoveryTopic(ValueError):
-    pass
+    def __init__(self, message, *candidates):
+        super().__init__(message)
+        self.candidates = candidates
 
 
 DISCOVERY_BEAT_WORDS = 14
@@ -984,6 +995,7 @@ def pick_discovery_topic(key, target, trends, previous_titles, subject_area, ana
                        for item in previous_titles[:80]],
     }
     first_picker = None
+    repeated = []
     for attempt in range(2):
         picker = request_discovery_json("discovery_lite", key, discovery_prompt("topic_picker", context, target=target),
                                         schema, requests_sent, stage="topic", temperature=.4)
@@ -994,9 +1006,12 @@ def pick_discovery_topic(key, target, trends, previous_titles, subject_area, ana
                         for value in (topic, angle, query, category)) or not 2 <= len(query.split()) <= 6
                     or len(category.strip()) > 32 or not category.strip().isprintable()
                     or EXCLUDED_TOPICS.search(f"{topic} {angle} {query} {category}")
-                    or EARTH_SCIENCE_TOPICS.search(f"{topic} {angle} {query} {category}")
-                    or find_topic_repeat(topic, [*previous_titles, *context["avoid_list"]])):
-                raise ValueError("The topic picker returned an excluded, repeated or invalid idea.")
+                    or EARTH_SCIENCE_TOPICS.search(f"{topic} {angle} {query} {category}")):
+                raise ValueError("The topic picker returned an excluded or invalid idea.")
+            if matched := find_topic_repeat({"title": topic, "core_claim": angle},
+                                           [*previous_titles, *context["avoid_list"]]):
+                repeated.append({"title": topic, "core_claim": angle})
+                raise RepeatedDiscoveryTopic(f'Topic picker repeated "{matched}".', *repeated)
             source = research.find_source(
                 query, subject=topic, angle=angle, accept_title=lambda title: bool(title) and not EXCLUDED_TOPICS.search(title)
                 and not EARTH_SCIENCE_TOPICS.search(title)
@@ -1007,9 +1022,13 @@ def pick_discovery_topic(key, target, trends, previous_titles, subject_area, ana
             break
         except ValueError as error:
             if attempt:
+                if repeated:
+                    raise RepeatedDiscoveryTopic(str(error), *repeated) from error
                 raise DiscoveryPlanError(str(error)) from error
             if isinstance(topic, str) and topic.strip():
-                context["avoid_list"].append(topic)
+                context["avoid_list"].insert(0, topic)
+            if repeated:
+                context.update(mode="EXPLORE", trends={}, performance_guidance={}, subject_area=subject_area)
             first_picker = picker
             print(f"{error} Picking a different idea.", flush=True)
     print(f"Research source: {source['title']} ({source['kind']}).", flush=True)
@@ -1107,9 +1126,13 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
     slug = re.sub(r"[^a-z0-9]+", "-", result["title"].lower()).strip("-")
     core_claim = model_output["core_claim"].strip()
     excerpt = model_output["evidence_excerpt"]
-    if not slug or find_topic_repeat({"title": result["title"], "core_claim": core_claim,
-                                      "subject_keywords": subject_keywords}, previous_titles):
-        raise RepeatedDiscoveryTopic("Gemini returned a previously used title.")
+    if not slug:
+        raise DiscoveryPlanError("Gemini returned a title without a usable slug.")
+    candidate = {"title": result["title"], "core_claim": core_claim, "subject_keywords": subject_keywords,
+                 "narration_sha256": narration_fingerprint(narration_lines)}
+    if matched := find_topic_repeat(candidate, previous_titles):
+        raise RepeatedDiscoveryTopic(f'Gemini returned a title, claim or script already used in "{matched}".',
+                                     candidate, {"title": pitch["topic"], "core_claim": pitch["angle"]})
     profile = model_output.get("visual_profile")
     threejs_cap = discovery_threejs_cap(profile) if threejs_scenes.enabled(use_threejs) else 0
     threejs_enabled = threejs_cap > 0
@@ -1182,7 +1205,7 @@ def discover_topic(seconds, trends, previous_titles, *, subject_area=None, reque
     return {"id": f"discovered-{slug[:64]}", "title": result["title"], "category": result["category"],
             "format": "story", "opening": "statement", "scene": "discovery", "color": "#91DFDA",
             "beats": narration_lines, "source": source["url"], "aliases": [],
-            "core_claim": core_claim, "evidence_excerpt": excerpt,
+            "core_claim": core_claim, "evidence_excerpt": excerpt, "narration_sha256": candidate["narration_sha256"],
             "labels": [result["opening_label"], result["payoff_label"]], "loop": bool(loop),
             "editorial_flags": editorial_flags, "prompt_version": PROMPT_VERSION,
             "gemini_exchange": {**script, "accepted_script": model_output, "topic_picker": picker,
@@ -1499,6 +1522,7 @@ def render_job(topic, provenance, seconds, job, use_gemini=False, *, trends=None
             **metadata,
             "category": topic["category"],
             "narration": [line for _, line, _ in spoken_plan(topic, beats)],
+            **({"narration_sha256": topic["narration_sha256"]} if topic.get("narration_sha256") else {}),
             "format": style, "source": topic["source"],
             "production": direction,
             "archive": topic.get("archive") if archive_path is not None else None,
@@ -1650,6 +1674,8 @@ def record_published_history(job, *, youtube_url="", instagram_url="", video_id=
     target["performance_id"] = key
     if meta.get("core_claim"):
         target["core_claim"] = meta["core_claim"]
+    if meta.get("narration_sha256"):
+        target["narration_sha256"] = meta["narration_sha256"]
     if keywords := (meta.get("discovery") or {}).get("subject_keywords"):
         target["subject_keywords"] = keywords
     if youtube_url:
@@ -1892,6 +1918,7 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
         }
         try:
             rejected = []
+            diversify = False
             unattended = args.platform != "draft" and not flag("ENABLE_EDITORIAL_GATE", True)
             if mode:
                 from src.pipeline.visual_director import duplicate_topic
@@ -1899,24 +1926,31 @@ def _run_discover_batch(args, topics, current_trends, gemini_budget):
                 audit = []
                 key = "" if args.offline else secret("GEMINI_FREE_API_KEY").strip()
             for attempt in range(3):
+                subject_area = None
+                if args.count > 1 or diversify:
+                    subject_area = subject_areas[(index - 1 + attempt) % len(subject_areas)]
                 try:
                     topic = discover_topic(
-                        seconds, current_trends(), rejected + titles,
-                        subject_area=subject_areas[(index - 1) % len(subject_areas)] if args.count > 1 else None,
+                        seconds, {} if diversify else current_trends(), rejected + titles,
+                        subject_area=subject_area,
                         requests_sent=attempts, hq_script=args.hq_script, loop=args.loop, **render_options,
                         managed=bool(mode), failure_dir=batch, unattended=unattended,
-                        analytics_guidance=analytics_engine.get_generation_guidance(
+                        analytics_guidance={"mode": "EXPLORE"} if diversify else analytics_engine.get_generation_guidance(
                             index, platform="instagram" if args.platform == "instagram" else "youtube"),
                     )
                 except (RepeatedDiscoveryTopic, DiscoveryPlanError) as error:
                     if attempt == 2:
                         raise
+                    if isinstance(error, RepeatedDiscoveryTopic):
+                        rejected[:0] = error.candidates
+                        diversify = True
                     print(f"{error} Skipping pitch (attempt {attempt + 1}/3).", flush=True)
                     continue
                 if find_topic_repeat(topic, titles) or (mode and duplicate_topic(
                     key, topic["title"] + " " + topic.get("core_claim", ""), titles, audit
                 )):
                     rejected.insert(0, topic)
+                    diversify = True
                     print(f'Skipping repeated pitch "{topic["title"]}" (attempt {attempt + 1}/3).', flush=True)
                     continue
                 if args.platform != "draft":

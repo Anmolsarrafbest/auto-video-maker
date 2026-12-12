@@ -175,7 +175,7 @@ class DiscoveryRecoveryTests(unittest.TestCase):
                 self.assertEqual([tuple(row) for row in db.execute("SELECT stage, calls_used FROM api_usage ORDER BY stage")],
                                  [("other", 15), ("script", 1)])
 
-    def test_ephemeral_batch_saves_raw_storyboard_when_both_scenes_are_downgraded(self):
+    def test_ephemeral_batch_retries_repeated_script_and_saves_downgraded_scenes(self):
         prompt = (shorts.ROOT / "prompts" / "script_v2.md").read_text(encoding="utf-8")
         hook, explanation = prompt.split("\n\n")[4:6]
         source = {"title": "Bee dance", "url": "https://example.org/bees", "kind": "primary",
@@ -194,7 +194,14 @@ class DiscoveryRecoveryTests(unittest.TestCase):
         beats[1].update(visual_mode="threejs", visual_type="3d_render", threejs_spec=scene(template="meteor_fireball"))
         beats[2].update(visual_mode="threejs", visual_type="3d_render", threejs_spec=scene(cue_word="words never spoken"))
         raw = {"beats": beats}
+        repeated_pitch = {**pitch, "topic": "Saturn's rings"}
+        repeated_script = {**script, "title": "A map made of motion", "hook": hook.replace("pitch dark", "dark"),
+                           "core_claim": "Other bees crowd close and feel every buzz with their antennae.",
+                           "evidence_excerpt": "Other bees crowd close and feel every buzz with their antennae."}
+        history = [{"title": "An older story", "narration_sha256": shorts.narration_fingerprint(
+            [repeated_script["hook"].upper(), explanation])}]
         replies = [(response(payload), model) for payload, model in (
+            (repeated_pitch, gemini_models.FLASH_LITE_ALTERNATE), (repeated_script, gemini_models.FLASH_PREVIEW),
             (pitch, gemini_models.FLASH_LITE_ALTERNATE), (script, gemini_models.FLASH_PREVIEW),
             (raw, gemini_models.FLASH_LITE_ALTERNATE))]
         with TemporaryDirectory(dir=shorts.ROOT) as folder:
@@ -202,8 +209,8 @@ class DiscoveryRecoveryTests(unittest.TestCase):
             job = batch / "managed" / "job"
             with patch.object(shorts, "secret", return_value="key"), \
                     patch.object(shorts, "new_output_batch", return_value=batch), \
-                    patch.object(shorts, "discovery_avoid_titles", return_value=[]), \
-                    patch.object(shorts.analytics_engine, "get_generation_guidance", return_value={}), \
+                    patch.object(shorts, "discovery_avoid_titles", return_value=history), \
+                    patch.object(shorts.analytics_engine, "get_generation_guidance", return_value={"mode": "EXPLOIT"}), \
                     patch.object(shorts.research, "find_source", return_value=source), \
                     patch.object(rate_limiter, "call_model", side_effect=replies) as api, \
                     patch.object(rate_limiter, "model_usage", return_value=[]), \
@@ -219,7 +226,13 @@ class DiscoveryRecoveryTests(unittest.TestCase):
             output = render.call_args.args[0]["discovery"]["beats"]
             self.assertEqual([row["beat_id"] for row in output if row.get("threejs_downgraded")], [1, 2])
             self.assertTrue(all(row["visual_mode"] == "footage" for row in output))
-            self.assertEqual([call.kwargs["stage"] for call in api.call_args_list], ["topic", "script", "beats"])
+            self.assertEqual([call.kwargs["stage"] for call in api.call_args_list],
+                             ["topic", "script", "topic", "script", "beats"])
+            retry_prompt = json.dumps(api.call_args_list[2].args[2])
+            self.assertIn("Saturn's rings", retry_prompt)
+            self.assertIn("A map made of motion", retry_prompt)
+            self.assertIn("animal behavior", retry_prompt)
+            self.assertNotIn("EXPLOIT", retry_prompt)
             dumps = list((batch / "storyboard-rejections").glob("*.json"))
             self.assertEqual(len(dumps), 1)
             rejected = shorts.read_json(dumps[0])
