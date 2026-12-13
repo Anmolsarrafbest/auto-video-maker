@@ -798,5 +798,37 @@
     "yt_published_at": "2026-12-12T19:06:28.711603+00:00",
     "category": "Physics",
     "published_at": "2026-12-12T19:06:28.711603+00:00"
+  },
+  {
+    "date": "2026-12-14",
+    "title": "How Gutenberg's Metal Printing Press Changed the World #shorts #HistoryInvention #PrintingPress",
+    "topic_id": "discovered-the-first-printing-press",
+    "youtube_url": "https://youtu.be/nFaOaJaL1bE",
+    "instagram_url": "https://www.instagram.com/reel/Dg5jDAxv2WP/",
+    "qa_warnings": [
+      "Exported runtime 35s differs from the 52s target by more than 25%."
+    ],
+    "performance_id": "ee0ece6b62ac4491b65c947bee69b585",
+    "core_claim": "The printing press later spread across the world, and led to an information revolution and the unprecedented mass-spread of literature throughout Europe.",
+    "narration_sha256": "59dd8c287a545cbefaf3c18b8b5d1389bf4207bc105289138b7157dbea2e885e",
+    "subject_keywords": [
+      "printing press",
+      "metal type",
+      "invention"
+    ],
+    "video_id": "nFaOaJaL1bE",
+    "youtube_hashtags": [
+      "#shorts",
+      "#historyinvention",
+      "#printingpress",
+      "#metaltype",
+      "#invention"
+    ],
+    "yt_published_at": "2026-12-13T18:40:57.916296+00:00",
+    "category": "History & Invention",
+    "published_at": "2026-12-13T18:40:57.916296+00:00",
+    "ig_media_id": "17992887789096109",
+    "ig_published_at": "2026-12-13T18:42:56.292652+00:00",
+    "instagram_hashtags": []
   }
 ]
