@@ -830,5 +830,37 @@
     "ig_media_id": "17992887789096109",
     "ig_published_at": "2026-12-13T18:42:56.292652+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-15",
+    "title": "Greetings to the Stars: The Voyager Golden Record #shorts #SpaceExploration #Voyager",
+    "topic_id": "discovered-greetings-to-the-stars",
+    "youtube_url": "https://youtu.be/HCTwywNe2Eg",
+    "instagram_url": "https://www.instagram.com/reel/Dg8RpUptATz/",
+    "qa_warnings": [
+      "Exported runtime 33s differs from the 52s target by more than 25%."
+    ],
+    "performance_id": "f470235382974f83b8a7ec9fd9294c1a",
+    "core_claim": "A golden phonograph record was attached to each of the Voyager spacecraft that were launched almost 25 years ago.",
+    "narration_sha256": "9060beb6c1b6b731cfd673913667d4be750512ee43fd4baa93a6fe2c9b1a4e46",
+    "subject_keywords": [
+      "Voyager",
+      "record",
+      "spacecraft"
+    ],
+    "video_id": "HCTwywNe2Eg",
+    "youtube_hashtags": [
+      "#shorts",
+      "#spaceexploration",
+      "#voyager",
+      "#record",
+      "#spacecraft"
+    ],
+    "yt_published_at": "2026-12-14T20:07:08.940611+00:00",
+    "category": "Space Exploration",
+    "published_at": "2026-12-14T20:07:08.940611+00:00",
+    "ig_media_id": "17965991652258050",
+    "ig_published_at": "2026-12-14T20:08:31.874079+00:00",
+    "instagram_hashtags": []
   }
 ]
