@@ -862,5 +862,37 @@
     "ig_media_id": "17965991652258050",
     "ig_published_at": "2026-12-14T20:08:31.874079+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-16",
+    "title": "How Your Eye Gets Oxygen Without Blood Vessels #shorts #HumanBiology #Cornea",
+    "topic_id": "discovered-the-clear-eye-window",
+    "youtube_url": "https://youtu.be/g_-x-QTr-9E",
+    "instagram_url": "https://www.instagram.com/reel/Dg_Rmfzssr5/",
+    "qa_warnings": [
+      "Exported runtime 37s differs from the 52s target by more than 25%."
+    ],
+    "performance_id": "20cc56045ef8432498d9b7a380aa280a",
+    "core_claim": "the healthy cornea does not have or need blood vessels within it.",
+    "narration_sha256": "86f0995caa2f717427aaa3b33a877d29575e05b3e20734ded52a8eae665fcce2",
+    "subject_keywords": [
+      "cornea",
+      "eye",
+      "oxygen"
+    ],
+    "video_id": "g_-x-QTr-9E",
+    "youtube_hashtags": [
+      "#shorts",
+      "#humanbiology",
+      "#cornea",
+      "#eye",
+      "#oxygen"
+    ],
+    "yt_published_at": "2026-12-16T00:04:27.950027+00:00",
+    "category": "Human Biology",
+    "published_at": "2026-12-16T00:04:27.950027+00:00",
+    "ig_media_id": "18183202126453348",
+    "ig_published_at": "2026-12-16T00:05:48.831050+00:00",
+    "instagram_hashtags": []
   }
 ]
