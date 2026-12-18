@@ -73,11 +73,29 @@ def caption(job):
     result = "\n\n".join(part for part in (title, hook if hook.casefold() != title.casefold() else "",
                                             description, suffix) if part)
     if len(result) > 2200:
-        raise ValueError("Shorten the draft's description to fit the Instagram caption.")
+        # Keep source links and attribution intact; shorten only the optional prose.
+        credits = [line for line in lines if line.startswith(("Source:", "स्रोत:", "Evidence:",
+                                                               "Visual:", "Archival image:",
+                                                               "Narration synthesized"))]
+        prose = " ".join(line for line in lines if line and line not in credits)
+        visual = [line.removeprefix("Visual: ") for line in credits if line.startswith("Visual:")]
+        credits = [line for line in credits if not line.startswith("Visual:")]
+        if visual:
+            credits.append("Visuals: " + "; ".join(visual))
+        fixed = "\n\n".join(part for part in (title, hook if hook.casefold() != title.casefold() else "",
+                                                "\n".join(credits), suffix) if part)
+        available = 2200 - len(fixed)
+        if available < 0:
+            raise ValueError("Source and attribution credits exceed Instagram's 2,200 character caption limit.")
+        room = max(0, available - 2) if prose else 0
+        if len(prose) > room:
+            prose = prose[:room - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…" if room > 1 else ""
+        result = "\n\n".join(part for part in (title, hook if hook.casefold() != title.casefold() else "",
+                                                prose, "\n".join(credits), suffix) if part)
     return result
 
 
-def publish(session, config, job, record, day, *, write_history=True):
+def publish(session, config, job, record, day, *, write_history=True, _container_retries=1):
     queue_publish.editorial_gate(job)
     path = job / "instagram.json"
     if record["account_id"] != config["account_id"] or record["review"] != queue_publish.review_signature(job):
@@ -107,6 +125,12 @@ def publish(session, config, job, record, day, *, write_history=True):
                 break
             except (ValueError, shorts.requests.RequestException) as error:
                 last_error = error
+                if (_container_retries and isinstance(error, ValueError) and
+                        "ig container is not in the status to upload a video" in str(error).casefold()):
+                    record.pop("container", None)
+                    shorts.save_json(path, record)
+                    return publish(session, config, job, record, day, write_history=write_history,
+                                   _container_retries=_container_retries - 1)
                 if attempt == 2:
                     raise
                 time.sleep(2 * (attempt + 1))
@@ -225,7 +249,11 @@ def publish_destination(job, platform, day, youtube_limit, *, managed=False):
         else:
             publish_reels([job], day, **({"write_history": False} if managed else {}))
     except (ValueError, OSError, shorts.RefreshError, shorts.requests.RequestException) as failure:
-        error = str(failure) if isinstance(failure, ValueError) else type(failure).__name__
+        if isinstance(failure, shorts.RefreshError):
+            error = ("YouTube authorization could not be refreshed. Run connect-youtube again "
+                     "and update the YOUTUBE_TOKEN_JSON GitHub secret.")
+        else:
+            error = str(failure) if isinstance(failure, ValueError) else type(failure).__name__
     record = shorts.read_json(path) if path.is_file() else {}
     if platform == "youtube" and record.get("visibility", "public") != "public":
         error = "The saved YouTube upload is private or unlisted."

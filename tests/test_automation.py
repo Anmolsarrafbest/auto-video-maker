@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from google.auth.exceptions import RefreshError
 
 from src.core import notify
 from src.media import footage, render, visuals
@@ -91,6 +92,54 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(caption.splitlines()[-1], "#Aryabhata #ISRO #SpaceHistory #IndianSpaceHistory #Satellites")
         for tag in ("#FootballFinals", "#Viral", "#YouTubeTag", "#Shorts"):
             self.assertNotIn(tag, caption)
+
+    def test_long_instagram_caption_keeps_attribution(self):
+        meta = {"title": "A short history", "description": "A story " * 400 +
+                "\nSource: https://example.org/source\nVisual: Creator One https://example.org/one" +
+                "\nVisual: Creator Two https://example.org/two" +
+                "\nNarration synthesized with Piper, CC BY 4.0.",
+                "instagram_tags": ["#History"]}
+        with patch.object(shorts, "read_json", return_value=meta):
+            result = instagram_publish.caption(Path("fixture"))
+        self.assertLessEqual(len(result), 2200)
+        self.assertIn("Source: https://example.org/source", result)
+        self.assertIn("Creator One https://example.org/one", result)
+        self.assertIn("Creator Two https://example.org/two", result)
+        self.assertIn("Narration synthesized with Piper, CC BY 4.0.", result)
+        self.assertTrue(result.endswith("#History"))
+
+    def test_invalid_instagram_upload_container_is_recreated_once(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as folder:
+            job = Path(folder)
+            (job / "short.mp4").write_bytes(b"video")
+            record = {"account_id": "1", "review": {}}
+            replies = [{"id": "101"}, ValueError("The ig container is not in the status to upload a video"),
+                       {"id": "102"}, {"success": True}, {"status_code": "FINISHED"}, {"id": "103"}]
+            def respond(*args, **kwargs):
+                reply = replies.pop(0)
+                if isinstance(reply, Exception):
+                    raise reply
+                return reply
+            with patch.object(queue_publish, "editorial_gate"), \
+                    patch.object(queue_publish, "review_signature", return_value={}), \
+                    patch.object(instagram_publish, "caption", return_value="Caption"), \
+                    patch.object(instagram_publish, "request", side_effect=respond) as request:
+                instagram_publish.publish(Mock(), {"account_id": "1", "token": "test"}, job, record,
+                                          "2026-12-18", write_history=False)
+            self.assertFalse(replies)
+            self.assertEqual(record["container"], "102")
+            self.assertEqual(record["media_id"], "103")
+            self.assertEqual(sum(call.args[2].endswith("/media") for call in request.call_args_list), 2)
+
+    def test_youtube_refresh_failure_explains_secret_rotation(self):
+        with TemporaryDirectory(dir=shorts.ROOT) as folder, \
+                patch.object(shorts, "platform_receipt", return_value=None), \
+                patch.object(shorts, "record_platform_state"), \
+                patch.object(queue_publish, "editorial_gate"), \
+                patch.object(shorts, "publish", side_effect=RefreshError("invalid_grant")):
+            result = instagram_publish.publish_destination(Path(folder), "youtube", "2026-12-18", 2)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("YOUTUBE_TOKEN_JSON GitHub secret", result["error"])
 
     def test_partial_discovery_persists_youtube_and_retries_instagram_only(self):
         with TemporaryDirectory(dir=shorts.ROOT) as folder:

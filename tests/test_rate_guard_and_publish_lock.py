@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from google.auth.exceptions import RefreshError
 
 from src.analytics.analytics_store import open_store
 from src.core import gemini_models, rate_limiter
@@ -195,6 +196,21 @@ class GuardAndPublishTests(unittest.TestCase):
             self.assertTrue(row["cleaned_at"])
             self.assertFalse(job.exists())
             self.assertEqual((upload.call_count, yt.call_count, ig.call_count), (2, 1, 2))
+
+    def test_expired_youtube_auth_is_reported_without_losing_retry_state(self):
+        with patch.object(publish_lock, "TMP_RUNS", self.root / "runs"), \
+                patch.object(publish_lock, "STATE_DIR", self.root / "state"), \
+                patch.object(queue_publish, "qa_gate", return_value={"passed": True}), \
+                patch.object(instagram_publish, "publish_destination", side_effect=RefreshError("invalid_grant")), \
+                patch("builtins.print") as output:
+            run_id, job = publish_lock.new_run()
+            job.mkdir()
+            (job / "short.mp4").write_bytes(b"clip")
+            publish_lock.register(run_id, "youtube", database=self.db)
+            row = publish_lock.publish_run(run_id, database=self.db)
+            self.assertEqual(row["yt_state"], "pending")
+            self.assertIn("update the YOUTUBE_TOKEN_JSON GitHub secret", row["last_error"])
+            self.assertTrue(any("YouTube authorization" in str(call) for call in output.call_args_list))
 
     def test_draft_never_auto_cleans_and_private_archive_round_trips(self):
         with patch.object(publish_lock, "TMP_RUNS", self.root / "runs"):
