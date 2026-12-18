@@ -156,7 +156,16 @@ def publish_run(run_id, *, database=None):
                     if link:
                         db.execute("UPDATE publish_jobs SET ig_permalink=? WHERE run_id=?", (link, run_id))
             except (ValueError, OSError, requests.RequestException, shorts.RefreshError) as error:
-                errors.append(f"{name}: {error}" if isinstance(error, ValueError) else f"{name}: {type(error).__name__}")
+                if isinstance(error, shorts.RefreshError):
+                    detail = ("YouTube authorization could not be refreshed. Run connect-youtube again "
+                              "and update the YOUTUBE_TOKEN_JSON GitHub secret.")
+                elif isinstance(error, ValueError):
+                    detail = str(error)
+                else:
+                    detail = type(error).__name__
+                message = f"{name}: {detail}"
+                errors.append(message)
+                print(f"Publish failed for {run_id}: {message}", flush=True)
         with open_store(database) as db:
             db.execute("UPDATE publish_jobs SET last_error=? WHERE run_id=?", ("; ".join(errors) or None, run_id))
         cleanup_if_both_verified(run_id, database=database)
