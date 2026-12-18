@@ -894,5 +894,31 @@
     "ig_media_id": "18183202126453348",
     "ig_published_at": "2026-12-16T00:05:48.831050+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-18",
+    "title": "Why Is Your Keyboard Layout QWERTY? The History of the Typewriter #shorts #TechnologyHistory",
+    "topic_id": "discovered-the-origin-of-qwerty",
+    "youtube_url": "",
+    "instagram_url": "https://www.instagram.com/reel/DhFgglEPbzn/",
+    "qa_warnings": [],
+    "performance_id": "2f3a9ac222dc410e860c83dff604f912",
+    "core_claim": "The design evolved for the quick typing of English on typewriters.",
+    "narration_sha256": "dc304dc73f4cfc86737ba87a6910308fed4e539b13eb73cb05d1a42919035bad",
+    "subject_keywords": [
+      "keyboard",
+      "typewriter",
+      "technology"
+    ],
+    "ig_media_id": "18121261493113558",
+    "ig_published_at": "2026-12-18T10:11:29.404356+00:00",
+    "instagram_hashtags": [
+      "#history",
+      "#technology",
+      "#typewriter",
+      "#keyboard"
+    ],
+    "category": "Technology History",
+    "published_at": "2026-12-18T10:11:29.404356+00:00"
   }
 ]
