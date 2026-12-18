@@ -899,7 +899,7 @@
     "date": "2026-12-18",
     "title": "Why Is Your Keyboard Layout QWERTY? The History of the Typewriter #shorts #TechnologyHistory",
     "topic_id": "discovered-the-origin-of-qwerty",
-    "youtube_url": "",
+    "youtube_url": "https://youtu.be/CKhYn3iVv0Q",
     "instagram_url": "https://www.instagram.com/reel/DhFgglEPbzn/",
     "qa_warnings": [],
     "performance_id": "2f3a9ac222dc410e860c83dff604f912",
@@ -919,6 +919,15 @@
       "#keyboard"
     ],
     "category": "Technology History",
-    "published_at": "2026-12-18T10:11:29.404356+00:00"
+    "published_at": "2026-12-18T10:11:29.404356+00:00",
+    "video_id": "CKhYn3iVv0Q",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technologyhistory",
+      "#history",
+      "#technology",
+      "#typewriter"
+    ],
+    "yt_published_at": "2026-12-18T11:57:45.901412+00:00"
   }
 ]
