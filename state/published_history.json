@@ -959,5 +959,35 @@
     "ig_media_id": "18113775365362190",
     "ig_published_at": "2026-12-20T09:54:22.332803+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-21",
+    "title": "The Mechanical Marvel: How Blaise Pascal’s 1642 Calculator Actually #shorts #TechnologyHistory",
+    "topic_id": "discovered-blaise-pascal-s-calculator",
+    "youtube_url": "https://youtu.be/WXBU-0rSvNU",
+    "instagram_url": "https://www.instagram.com/reel/DhNX_F-Jj8s/",
+    "qa_warnings": [],
+    "performance_id": "5a2aad91676c4237934aacd2e7bc7ba5",
+    "core_claim": "In 1642, Blaise Pascal invented the first operational mechanical calculator to be produced in substantial quantities.",
+    "narration_sha256": "d93a56abecfd297c1cd39ba001f24c31c75caca50809974d9e5cfb917b06148a",
+    "subject_keywords": [
+      "calculator",
+      "gears",
+      "history"
+    ],
+    "video_id": "WXBU-0rSvNU",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technologyhistory",
+      "#calculator",
+      "#gears",
+      "#history"
+    ],
+    "yt_published_at": "2026-12-21T11:29:22.054721+00:00",
+    "category": "Technology History",
+    "published_at": "2026-12-21T11:29:22.054721+00:00",
+    "ig_media_id": "18239318110325405",
+    "ig_published_at": "2026-12-21T11:30:55.925231+00:00",
+    "instagram_hashtags": []
   }
 ]
