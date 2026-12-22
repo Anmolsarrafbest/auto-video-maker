@@ -989,5 +989,40 @@
     "ig_media_id": "18239318110325405",
     "ig_published_at": "2026-12-21T11:30:55.925231+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-22",
+    "title": "The First Programmable Machine #shorts #technologyhistory #history",
+    "topic_id": "discovered-the-first-programmable-machine",
+    "youtube_url": "https://youtu.be/lLUGpVj5IRI",
+    "instagram_url": "https://www.instagram.com/reel/DhP6NgAR6K6/",
+    "qa_warnings": [],
+    "performance_id": "3af64a70efd1499a935073fa0cf58456",
+    "core_claim": "The Jacquard Loom is a mechanical loom that uses pasteboard cards with punched holes, each card corresponding to one row of the design.",
+    "narration_sha256": "647a4a8c4858c4fd40c2aebf21927fc1403943a8bee2690660157f3850f5df77",
+    "subject_keywords": [
+      "loom",
+      "weaving",
+      "invention"
+    ],
+    "video_id": "lLUGpVj5IRI",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technologyhistory",
+      "#history",
+      "#technology",
+      "#weaving"
+    ],
+    "yt_published_at": "2026-12-22T11:07:10.151950+00:00",
+    "category": "technology history",
+    "published_at": "2026-12-22T11:07:10.151950+00:00",
+    "ig_media_id": "18045030620893829",
+    "ig_published_at": "2026-12-22T11:08:35.661637+00:00",
+    "instagram_hashtags": [
+      "#history",
+      "#technology",
+      "#weaving",
+      "#innovation"
+    ]
   }
 ]
