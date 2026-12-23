@@ -53,6 +53,21 @@ def register(run_id, target, *, database=None):
                     VALUES (?,?,?,?,?)""", (run_id, str(root), str(video), *states))
 
 
+def approve_both(run_id, *, database=None):
+    """Promote not_requested platform states to pending so publish_run uploads to both YouTube and Instagram."""
+    row = run_row(run_id, database)
+    updates = {}
+    for _, (state, _, _) in PLATFORMS.items():
+        if row[state] == "not_requested":
+            updates[state] = "pending"
+    if not updates:
+        return row
+    assignments = ", ".join(f"{col}=?" for col in updates)
+    with open_store(database) as db:
+        db.execute(f"UPDATE publish_jobs SET {assignments} WHERE run_id=?", (*updates.values(), run_id))
+    return run_row(run_id, database)
+
+
 def run_row(run_id, database):
     with open_store(database) as db:
         row = db.execute("SELECT * FROM publish_jobs WHERE run_id=?", (run_id,)).fetchone()

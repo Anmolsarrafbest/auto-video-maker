@@ -248,6 +248,9 @@ def render_hyperframes_video(html, out_mp4, *, duration_sec, preview_seconds=Non
     with TemporaryDirectory(dir=out_path.parent, prefix="hf-work-") as folder:
         work = Path(folder)
         _link_gsap(work)
+        assets_src = ROOT / "tmp_runs" / "assets"
+        if assets_src.is_dir():
+            shutil.copytree(assets_src, work / "assets", dirs_exist_ok=True)
         index_html = work / "index.html"
         index_html.write_text(clean_html, encoding="utf-8")
         env = _hyperframes_env(work)
@@ -266,7 +269,7 @@ def render_hyperframes_video(html, out_mp4, *, duration_sec, preview_seconds=Non
                "--frames-cache-dir", "off"]
         if preview_seconds is not None:
             cmd.extend(["--start", "0", "--end", f"{min(duration_sec, preview_seconds):.2f}"])
-        subprocess.run(cmd, check=True, env=env, capture_output=True, text=True, timeout=600)
+        subprocess.run(cmd, check=True, env=env, capture_output=True, text=True, timeout=max(3600, int(duration_sec * 60)))
     if not out_path.is_file() or not out_path.stat().st_size:
         raise ValueError("HyperFrames did not produce an MP4 file.")
     return out_path

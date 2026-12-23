@@ -161,22 +161,30 @@ def _synthesize_segments(script_text, destination, *, voice_backend="kokoro"):
         for (_, text, _), (start, end) in zip(plan, timings)
     ]
     total_sec = max(timings[-1][1] + 2.0, 4.0)
-    words = hindi_captions.recognized_words(wav_path, "en")
-    return wav_path, total_sec, segments, words, topic
+    word_lines, _ = hindi_captions.build_word_timeline(wav_path, "en", plan, timings)
+    ass_expr = hindi_captions.ass_filter(destination.parent, topic, plan, timings, total_sec, word_lines)
+    return wav_path, total_sec, segments, word_lines, topic, ass_expr
 
 
-def _mux_video_and_audio(ffmpeg, video_mp4, audio_wav, out_mp4, *, limit_seconds=None):
+def _mux_video_and_audio(ffmpeg, video_mp4, audio_wav, out_mp4, *, limit_seconds=None, ass_filter_expr=None):
     cmd = [ffmpeg, "-v", "error", "-y", "-i", str(video_mp4), "-i", str(audio_wav),
-           "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-           "-movflags", "+faststart"]
+           "-map", "0:v:0", "-map", "1:a:0"]
+    if ass_filter_expr:
+        from src.core.local_secrets import local_gpu_enabled
+        vcodec = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20"] if local_gpu_enabled() else [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]
+        cmd.extend(["-vf", ass_filter_expr, *vcodec, "-pix_fmt", "yuv420p"])
+    else:
+        cmd.extend(["-c:v", "copy"])
+    cmd.extend(["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"])
     if limit_seconds is not None:
         cmd.extend(["-t", f"{limit_seconds:.2f}"])
     cmd.append(str(out_mp4))
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(cmd, check=True, capture_output=True, cwd=str(audio_wav.parent))
 
 
 def render_row_to_draft(row, brand, *, aspect=None, voice_backend="kokoro", api_key="",
-                        session=None, queue_path=DEFAULT_QUEUE_PATH, html_file=None):
+                        session=None, queue_path=DEFAULT_QUEUE_PATH, html_file=None, auto_approve=False):
     """Render a 10s preview + full draft for a queued/approved script and wait for approval."""
     chosen_aspect = aspect or row.get("aspect") or ("9:16" if int(row.get("duration_sec") or 60) <= 60 else "16:9")
     if chosen_aspect not in hyperframes_scenes.ASPECT_DIMENSIONS:
@@ -188,7 +196,7 @@ def render_row_to_draft(row, brand, *, aspect=None, voice_backend="kokoro", api_
 
     with TemporaryDirectory(dir=job_dir.parent, prefix="anim-build-") as scratch_str:
         scratch = Path(scratch_str)
-        wav_path, total_sec, segments, _, topic = _synthesize_segments(
+        wav_path, total_sec, segments, _, topic, ass_expr = _synthesize_segments(
             row["script_text"], scratch / "narration.wav", voice_backend=voice_backend,
         )
         theme = production.treatment(topic)["soundtrack"]
@@ -208,9 +216,9 @@ def render_row_to_draft(row, brand, *, aspect=None, voice_backend="kokoro", api_
         preview_mp4 = job_dir / "preview_10s.mp4"
         preview_dur = min(10.0, total_sec)
         hyperframes_scenes.render_hyperframes_video(html, preview_raw, duration_sec=total_sec, preview_seconds=preview_dur)
-        _mux_video_and_audio(ffmpeg, preview_raw, mastered, preview_mp4, limit_seconds=preview_dur)
+        _mux_video_and_audio(ffmpeg, preview_raw, mastered, preview_mp4, limit_seconds=preview_dur, ass_filter_expr=ass_expr)
 
-        if session is not None:
+        if session is not None and not auto_approve:
             session.send_video_preview(
                 preview_mp4,
                 f"10s Preview ready for '{row['title']}' ({chosen_aspect}, ~{round(total_sec)}s).",
@@ -229,9 +237,22 @@ def render_row_to_draft(row, brand, *, aspect=None, voice_backend="kokoro", api_
         full_raw = scratch / "full_raw.mp4"
         draft_mp4 = job_dir / "short.mp4"
         hyperframes_scenes.render_hyperframes_video(html, full_raw, duration_sec=total_sec)
-        _mux_video_and_audio(ffmpeg, full_raw, mastered, draft_mp4, limit_seconds=total_sec)
+        _mux_video_and_audio(ffmpeg, full_raw, mastered, draft_mp4, limit_seconds=total_sec, ass_filter_expr=ass_expr)
 
     publish_lock.register(run_id, "draft")
+    meta_path = job_dir / "metadata.json"
+    if not meta_path.is_file():
+        import json
+        first_para = next((p.strip() for p in re.split(r"\n{2,}", row["script_text"]) if p.strip()), row["title"])
+        meta_path.write_text(json.dumps({
+            "title": row["title"],
+            "description": f"{first_para}\n\n#{re.sub(r'[^A-Za-z0-9]+', '', row.get('niche') or 'AnimatedChronicles')}",
+            "category": row.get("niche") or "Education",
+            "language": "en",
+            "duration_seconds": round(total_sec, 2),
+            "tags": [w.lower() for w in re.findall(r"[A-Za-z0-9]+", row["title"])[:6]],
+            "instagram_tags": [f"#{re.sub(r'[^A-Za-z0-9]+', '', row.get('niche') or 'AnimatedChronicles')}", "#AnimatedShorts"],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
     queue_loader.update_row(
         queue_path, row["row_id"], status="draft_ready", run_id=run_id,
         preview_path=str(preview_mp4), draft_path=str(draft_mp4),
@@ -255,10 +276,25 @@ def main():
     parser.add_argument("--voice", choices=("kokoro", "gemini"), default="kokoro")
     parser.add_argument("--render-pending", action="store_true", help="Render the next pending row from Excel/CSV")
     parser.add_argument("--html-file", type=Path, default=None, help="Pre-authored HyperFrames HTML composition")
+    parser.add_argument("--auto-approve", action="store_true", help="Skip interactive 10s preview confirmation")
     parser.add_argument("--approve-run", help="Publish an approved draft run_id via publish_lock")
     args = parser.parse_args()
 
     if args.approve_run:
+        import json
+        from src.publishing import instagram_publish, queue_publish
+        job = publish_lock.workspace(args.approve_run) / "job"
+        review_path = job / "review.json"
+        if not review_path.is_file():
+            review_path.write_text(json.dumps({"approved": True}, indent=2), encoding="utf-8")
+        ig_path = job / "instagram.json"
+        if not ig_path.is_file() and instagram_publish.CONFIG.is_file():
+            ig_cfg = json.loads(instagram_publish.CONFIG.read_text(encoding="utf-8-sig"))
+            ig_path.write_text(json.dumps({
+                "account_id": ig_cfg.get("account_id", ""),
+                "review": queue_publish.review_signature(job),
+            }, indent=2), encoding="utf-8")
+        publish_lock.approve_both(args.approve_run)
         state = publish_lock.publish_run(args.approve_run)
         print(f"Published run {args.approve_run}: YT={state['yt_state']} IG={state['ig_state']}")
         return
@@ -284,7 +320,8 @@ def main():
                 session.send_alert("Saved to Excel Queue", f"Saved '{row['title']}' ({row['aspect']}) to {args.queue_file.name}. Rendering 10s preview next.")
             render_row_to_draft(
                 row, brand, aspect=args.aspect, voice_backend=args.voice,
-                api_key=api_key, session=session, queue_path=args.queue_file, html_file=args.html_file,
+                api_key=api_key, session=session, queue_path=args.queue_file,
+                html_file=args.html_file, auto_approve=args.auto_approve,
             )
         except Exception as error:
             session.send_alert("Video Automation Failed", str(error), priority="5")

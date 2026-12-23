@@ -2,6 +2,7 @@
 
 FLASH_LITE = "gemini-3.1-flash-lite"
 FLASH_LITE_ALTERNATE = "gemini-3.5-flash-lite"
+HELIUM = "gemini-helium"
 HYDROGEN = "gemini-4-hydrogen"
 FLASH_38 = "gemini-3.8-flash"
 FLASH_36 = "gemini-3.6-flash"
@@ -25,9 +26,9 @@ MODEL_POOLS = {
     "edit_plan": (FLASH_LITE, FLASH_LITE_ALTERNATE),
     "discovery_lite": DISCOVERY_LITE_MODELS,
     "script_default": (FLASH_LITE_ALTERNATE, FLASH_LITE),
-    "script_narration": (HYDROGEN, FLASH_38, FLASH_36, FLASH_LITE_ALTERNATE, FLASH_LITE),
-    "script": (HYDROGEN, FLASH_38, FLASH_36),
-    "code_3d": (HYDROGEN, FLASH_38, FLASH_36, FLASH_LITE_ALTERNATE, FLASH_LITE),
+    "script_narration": (HELIUM, HYDROGEN, FLASH_38, FLASH_36, FLASH_LITE_ALTERNATE, FLASH_LITE),
+    "script": (HELIUM, HYDROGEN, FLASH_38, FLASH_36),
+    "code_3d": (HELIUM, HYDROGEN, FLASH_38, FLASH_36, FLASH_LITE_ALTERNATE, FLASH_LITE),
     "patch_small": (GEMMA_LARGE, GEMMA_SMALL),
     "music": (LYRIA_REALTIME,),
     "tts": (TTS_38,),
@@ -37,6 +38,7 @@ MODEL_BUDGETS = {
     DECISION: (200, 50000, 10000, .3),
     FLASH_LITE: (15, 250000, 500, 4.5), FLASH_LITE_ALTERNATE: (15, 250000, 500, 4.5),
     FLASH_25_LITE: (10, 250000, 20, 7),
+    HELIUM: (5, 250000, 20, 14),
     HYDROGEN: (5, 250000, 20, 14), FLASH_38: (5, 250000, 20, 14),
     FLASH_36: (5, 250000, 20, 14), FLASH_PREVIEW: (5, 250000, 20, 14),
     FLASH_25: (5, 250000, 20, 14),

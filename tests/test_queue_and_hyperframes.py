@@ -156,7 +156,7 @@ class QueueAndHyperFramesTests(unittest.TestCase):
 
         fake_mp4 = self.root / "stub.mp4"
         fake_mp4.write_bytes(b"mp4")
-        with patch.object(rav, "_synthesize_segments", return_value=(fake_mp4, 4.0, [{"text": "Hook", "start": 0, "end": 4}], [], {"format": "story"})), \
+        with patch.object(rav, "_synthesize_segments", return_value=(fake_mp4, 4.0, [{"text": "Hook", "start": 0, "end": 4}], [], {"format": "story"}, None)), \
                 patch.object(rav.audio_master, "master", return_value=(fake_mp4, None)), \
                 patch.object(rav, "_mux_video_and_audio"), \
                 patch.object(rav.publish_lock, "register"), \
@@ -169,3 +169,24 @@ class QueueAndHyperFramesTests(unittest.TestCase):
             gen_html.assert_not_called()
             with self.assertRaises(ValueError):
                 rav.render_row_to_draft(rows[0], brand, aspect="9:16", queue_path=queue_csv, html_file=bad_html)
+
+    def test_approve_both_promotes_draft_to_pending_for_yt_and_ig(self):
+        from src.publishing import publish_lock
+
+        run_id = "0123456789abcdef0123456789abcdef"
+        ws = self.root / "tmp_runs" / run_id
+        job = ws / "job"
+        job.mkdir(parents=True)
+        (job / "short.mp4").write_bytes(b"mp4")
+        db_path = self.root / "analytics.sqlite"
+
+        with patch.object(publish_lock, "TMP_RUNS", self.root / "tmp_runs"):
+            publish_lock.register(run_id, "draft", database=db_path)
+            row = publish_lock.run_row(run_id, db_path)
+            self.assertEqual(row["yt_state"], "not_requested")
+            self.assertEqual(row["ig_state"], "not_requested")
+
+            promoted = publish_lock.approve_both(run_id, database=db_path)
+            self.assertEqual(promoted["yt_state"], "pending")
+            self.assertEqual(promoted["ig_state"], "pending")
+            self.assertFalse(publish_lock.cleanup_if_both_verified(run_id, database=db_path))

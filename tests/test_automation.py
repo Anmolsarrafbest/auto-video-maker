@@ -409,7 +409,7 @@ class AutomationTests(unittest.TestCase):
             self.assertEqual(topic["beats"], [hook, final_explanation])
             self.assertEqual(post.call_count, len(answers))
             self.assertIn("gemini-3.5-flash-lite", post.call_args_list[0].args[0])
-            self.assertIn("gemini-4-hydrogen", post.call_args_list[1].args[0])
+            self.assertIn("gemini-helium", post.call_args_list[1].args[0])
             self.assertIn("gemini-3.5-flash-lite", post.call_args_list[-1].args[0])
             self.assertEqual([sent[i]["generationConfig"]["temperature"] for i in (0, 1, -1)], [.4, .7, .15])
             script_context = json.loads(sent[1]["contents"][0]["parts"][0]["text"].rsplit("\n", 1)[1])

@@ -70,11 +70,12 @@ class GuardAndPublishTests(unittest.TestCase):
         accepted = Mock(status_code=200)
         with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
                 patch.object(rate_limiter.time, "sleep") as sleep, \
-                patch.object(rate_limiter.requests, "post", side_effect=[limited, accepted]):
+                patch.object(rate_limiter.requests, "post", side_effect=[limited, limited, accepted]):
             response, model = rate_limiter.call_model("script", "test", {})
         self.assertIs(response, accepted)
         self.assertEqual(model, "gemini-4-hydrogen")
-        self.assertEqual([call.args[0] for call in reserve.call_args_list], [model, model])
+        self.assertEqual([call.args[0] for call in reserve.call_args_list],
+                         ["gemini-helium", "gemini-4-hydrogen", "gemini-4-hydrogen"])
         sleep.assert_called_once_with(75)
 
     def test_script_retries_hydrogen_overload_before_fallback(self):
@@ -82,11 +83,12 @@ class GuardAndPublishTests(unittest.TestCase):
         accepted = Mock(status_code=200)
         with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
                 patch.object(rate_limiter.time, "sleep") as sleep, \
-                patch.object(rate_limiter.requests, "post", side_effect=[overloaded, accepted]):
+                patch.object(rate_limiter.requests, "post", side_effect=[overloaded, overloaded, accepted]):
             response, model = rate_limiter.call_model("script", "test", {})
         self.assertIs(response, accepted)
         self.assertEqual(model, "gemini-4-hydrogen")
-        self.assertEqual([call.args[0] for call in reserve.call_args_list], [model, model])
+        self.assertEqual([call.args[0] for call in reserve.call_args_list],
+                         ["gemini-helium", "gemini-4-hydrogen", "gemini-4-hydrogen"])
         sleep.assert_called_once_with(30)
 
     def test_script_falls_back_to_flash_after_five_hydrogen_attempts(self):
@@ -96,18 +98,18 @@ class GuardAndPublishTests(unittest.TestCase):
         with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
                 patch.object(rate_limiter.time, "sleep") as sleep, \
                 patch.object(rate_limiter.requests, "post",
-                             side_effect=[overloaded] * 5 + [unavailable, accepted]):
+                             side_effect=[overloaded] * 6 + [unavailable, accepted]):
             response, model = rate_limiter.call_model("script", "test", {})
         self.assertIs(response, accepted)
         self.assertEqual(model, "gemini-3.6-flash")
         self.assertEqual([call.args[0] for call in reserve.call_args_list],
-                         ["gemini-4-hydrogen"] * 5 + ["gemini-3.8-flash", "gemini-3.6-flash"])
+                         ["gemini-helium"] + ["gemini-4-hydrogen"] * 5 + ["gemini-3.8-flash", "gemini-3.6-flash"])
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [30, 45, 60, 90])
 
     def test_script_narration_starts_with_hydrogen_and_cascades_down_the_lane(self):
         self.assertEqual(
-            rate_limiter.MODEL_POOLS["script_narration"][:4],
-            ("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
+            rate_limiter.MODEL_POOLS["script_narration"][:5],
+            ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"),
         )
         self.assertNotIn("gemini-3.5-flash-lite", rate_limiter.MODEL_POOLS["script"])
         self.assertNotIn("gemini-2.5-flash", rate_limiter.MODEL_POOLS["code_3d"])
@@ -115,12 +117,12 @@ class GuardAndPublishTests(unittest.TestCase):
         accepted = Mock(status_code=200)
         with patch.object(rate_limiter, "reserve_model", return_value=True) as reserve, \
                 patch.object(rate_limiter.requests, "post",
-                             side_effect=[unavailable, unavailable, unavailable, accepted]):
+                             side_effect=[unavailable, unavailable, unavailable, unavailable, accepted]):
             response, model = rate_limiter.call_model("script_narration", "test", {})
         self.assertIs(response, accepted)
         self.assertEqual(model, "gemini-3.5-flash-lite")
         self.assertEqual([call.args[0] for call in reserve.call_args_list], [
-            "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
+            "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite",
         ])
 
     def test_discovery_budget_cascades_past_hydrogen_and_38_to_flash_lite(self):
@@ -132,6 +134,7 @@ class GuardAndPublishTests(unittest.TestCase):
         pool = rate_limiter.MODEL_POOLS["script_narration"]
         sender = Mock(side_effect=[
             rate_limiter.requests.ReadTimeout,
+            rate_limiter.requests.ReadTimeout,
             Mock(status_code=503), Mock(status_code=503),
             Mock(status_code=503), Mock(status_code=503),
             accepted,
@@ -140,6 +143,7 @@ class GuardAndPublishTests(unittest.TestCase):
             result = budget.request("script", pool, sender, 100, timeout=22)
         self.assertEqual(result, (accepted, "gemini-3.5-flash-lite"))
         self.assertEqual([call.args[0] for call in sender.call_args_list], [
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-3.8-flash", "gemini-3.8-flash",
             "gemini-3.6-flash", "gemini-3.6-flash",

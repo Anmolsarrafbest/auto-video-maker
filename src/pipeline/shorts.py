@@ -79,7 +79,7 @@ BANNED_OPENERS = re.compile(
     re.I,
 )
 GEMINI_DEFAULT_MODEL = gemini_models.FLASH_LITE_ALTERNATE
-GEMINI_HQ_MODEL = gemini_models.HYDROGEN
+GEMINI_HQ_MODEL = gemini_models.HELIUM
 PLAIN_NARRATION = (
     "Write the spoken lines for someone who is hearing about the topic for the first time. "
     "Use familiar everyday words and short sentences with one idea each. "
@@ -1803,7 +1803,7 @@ def cli():
                           help="Publish new discovery drafts publicly on YouTube and Instagram")
     generate.add_argument("--gemini", action="store_true", help="Use an explicit free-tier key for a reviewed draft")
     generate.add_argument("--hq-script", action=argparse.BooleanOptionalAction, default=False,
-                          help="Prefer Gemini 4 Hydrogen and skip Flash-Lite fallback")
+                          help="Prefer Gemini Helium (fallback to Gemini 4 Hydrogen) and skip Flash-Lite fallback")
     generate.add_argument("--voice", choices=("kokoro", "gemini"), default="kokoro",
                           help="Select local Kokoro (default) or optional gemini-3.8-flash-tts narration")
     generate.add_argument("--loop", action="store_true",

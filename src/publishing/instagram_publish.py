@@ -26,7 +26,7 @@ GENERIC_HASHTAGS = {"#shorts", "#reels", "#instareels", "#viral", "#trending", "
 
 
 def request(session, method, url, **kwargs):
-    response = session.request(method, url, timeout=45, allow_redirects=False, **kwargs)
+    response = session.request(method, url, timeout=180, allow_redirects=False, **kwargs)
     if not 200 <= response.status_code < 300:
         code = None
         subcode = None

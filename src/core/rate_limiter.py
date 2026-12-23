@@ -16,8 +16,8 @@ from filelock import FileLock
 import requests
 from urllib3.util import Timeout as HttpTimeout
 
-from src.core.gemini_models import (DISCOVERY_LITE_MODELS, FLASH_36, FLASH_38, FLASH_LITE, FLASH_LITE_ALTERNATE, HYDROGEN,
-                                    MODEL_BLACKLIST, MODEL_BUDGETS, MODEL_POOLS)
+from src.core.gemini_models import (DISCOVERY_LITE_MODELS, FLASH_36, FLASH_38, FLASH_LITE, FLASH_LITE_ALTERNATE, HELIUM,
+                                    HYDROGEN, MODEL_BLACKLIST, MODEL_BUDGETS, MODEL_POOLS)
 from src.core.local_secrets import secret
 from src.core.paths import STATE_DIR as _DEFAULT_STATE_DIR
 
@@ -31,6 +31,7 @@ DISCOVERY_LITE_STAGES = {"topic", "beats", "beat0_repair"}
 PROVIDER_LIMITS = {
     FLASH_LITE: {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
     FLASH_LITE_ALTERNATE: {"min_interval": 4.5, "daily_cap": 450, "warn_at": 400},
+    HELIUM: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
     HYDROGEN: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
     FLASH_38: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
     FLASH_36: {"min_interval": 13.0, "daily_cap": 18, "warn_at": 15},
@@ -146,13 +147,13 @@ class DiscoveryGeminiBudget:
 
     def request(self, stage, pool, send, tokens, *, timeout):
         start = self.clock()
-        hydrogen_narration = HYDROGEN in pool and stage in ("script", "revise")
-        deadline = start + (360 if hydrogen_narration else 90)
+        high_tier_narration = any(model in pool for model in (HELIUM, HYDROGEN)) and stage in ("script", "revise")
+        deadline = start + (360 if high_tier_narration else 90)
         last = None
         attempt = 0
         backoff = 0
         for model in pool:
-            max_failures = 1 if (model == HYDROGEN and len(pool) > 2) else 2
+            max_failures = 1 if (model in (HELIUM, HYDROGEN) and len(pool) > 2) else 2
             model_failures = 0
             if len(pool) > 2:
                 backoff = 0
@@ -174,7 +175,7 @@ class DiscoveryGeminiBudget:
                 tag = f"[{stage}] model={model} attempt={attempt}"
                 print(f"{tag} elapsed_seconds={self.clock() - start:.2f} request", flush=True)
                 try:
-                    read_timeout = 120 if hydrogen_narration and model == HYDROGEN else min(timeout, 22)
+                    read_timeout = 120 if high_tier_narration and model in (HELIUM, HYDROGEN) else min(timeout, 22)
                     response = send(model, HttpTimeout(total=remaining, connect=4, read=read_timeout))
                 except (requests.Timeout, requests.ConnectionError) as error:
                     outcome = type(error).__name__
