@@ -1054,5 +1054,35 @@
     "ig_media_id": "18145939450715012",
     "ig_published_at": "2026-12-23T11:05:02.751653+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-25",
+    "title": "The First Electric Traffic Light (1912) #shorts #TechnologyHistory #Traffic",
+    "topic_id": "discovered-first-electric-traffic-light",
+    "youtube_url": "https://youtu.be/wshri_wD6Zs",
+    "instagram_url": "https://www.instagram.com/reel/DhXpKrqsHUE/",
+    "qa_warnings": [],
+    "performance_id": "855c62afeb254c198f8507e869ada4cf",
+    "core_claim": "In 1912, the first electric traffic light was developed by Lester Wire, a policeman in Salt Lake City, Utah.",
+    "narration_sha256": "0842703b0d24f04dff707f365e4afa1a23b52039e9988b2882070e639ad866fe",
+    "subject_keywords": [
+      "traffic",
+      "light",
+      "policeman"
+    ],
+    "video_id": "wshri_wD6Zs",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technologyhistory",
+      "#traffic",
+      "#light",
+      "#policeman"
+    ],
+    "yt_published_at": "2026-12-25T11:12:08.716437+00:00",
+    "category": "Technology History",
+    "published_at": "2026-12-25T11:12:08.716437+00:00",
+    "ig_media_id": "18089511224532542",
+    "ig_published_at": "2026-12-25T11:13:26.366155+00:00",
+    "instagram_hashtags": []
   }
 ]
