@@ -1084,5 +1084,37 @@
     "ig_media_id": "18089511224532542",
     "ig_published_at": "2026-12-25T11:13:26.366155+00:00",
     "instagram_hashtags": []
+  },
+  {
+    "date": "2026-12-26",
+    "title": "How a Real Moth Created the First Computer Bug #shorts #TechnologyHistory #Moth",
+    "topic_id": "discovered-the-first-computer-bug",
+    "youtube_url": "https://youtu.be/UISQQLlFp0o",
+    "instagram_url": "https://www.instagram.com/reel/DhaLW9zSPX5/",
+    "qa_warnings": [
+      "Exported runtime 36s differs from the 52s target by more than 25%."
+    ],
+    "performance_id": "86c44a88d2ee41f7b5425552acdbe89e",
+    "core_claim": "First actual case of bug being found.",
+    "narration_sha256": "b401e6e4a831de82745a7614abfb5a25ecf2fafef64662e5dd9f0170ccb2b7a6",
+    "subject_keywords": [
+      "moth",
+      "computer",
+      "logbook"
+    ],
+    "video_id": "UISQQLlFp0o",
+    "youtube_hashtags": [
+      "#shorts",
+      "#technologyhistory",
+      "#moth",
+      "#computer",
+      "#logbook"
+    ],
+    "yt_published_at": "2026-12-26T10:49:24.099124+00:00",
+    "category": "Technology History",
+    "published_at": "2026-12-26T10:49:24.099124+00:00",
+    "ig_media_id": "18038610305884120",
+    "ig_published_at": "2026-12-26T10:50:44.447438+00:00",
+    "instagram_hashtags": []
   }
 ]
